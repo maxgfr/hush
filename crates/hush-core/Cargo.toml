@@ -8,11 +8,9 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# Every primitive (KEM, signatures, AEAD, HKDF, HMAC, SHA-256) comes from pqbox, suite pqbox-max.
-pqbox = "1"
-# Argon2id key derivation from a passphrase: pqbox 1.x only exposes Argon2id as PHC password
-# hashing (random salt, no key output). Pinned to the release pqbox itself pins.
-argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+# Every primitive (KEM, signatures, AEAD, HKDF, HMAC, SHA-256, Argon2id) comes from pqbox, suite
+# pqbox-max; 1.1 for password::derive_key.
+pqbox = "1.1"
 zeroize = { version = "=1.9.2", features = ["derive"] }
 bech32 = "=0.12.0"
 rand_core = "=0.10.1"

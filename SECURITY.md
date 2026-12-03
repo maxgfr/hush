@@ -6,7 +6,7 @@ Report vulnerabilities privately through [GitHub security advisories](https://gi
 
 ## Cryptography
 
-Every primitive comes from [pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`: hybrid ML-KEM-1024 + ECDH P-384 key exchange and sealed boxes, composite ML-DSA-87 + ECDSA P-384 signatures, XChaCha20-Poly1305, HKDF-SHA-256, HMAC-SHA-256 and SHA-256. Passphrases go through Argon2id. A hybrid holds as long as either half holds: the post-quantum half against a quantum computer, P-384 if a flaw is found in the lattice schemes. There is one suite, nothing is negotiated, and pqbox refuses keys and ciphertexts of any other suite.
+Every primitive comes from [pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`: hybrid ML-KEM-1024 + ECDH P-384 key exchange and sealed boxes, composite ML-DSA-87 + ECDSA P-384 signatures, XChaCha20-Poly1305, HKDF-SHA-256, HMAC-SHA-256 and SHA-256. Passphrases go through pqbox's Argon2id key derivation. A hybrid holds as long as either half holds: the post-quantum half against a quantum computer, P-384 if a flaw is found in the lattice schemes. There is one suite, nothing is negotiated, and pqbox refuses keys and ciphertexts of any other suite.
 
 What is **not** post-quantum, and not relied on: WebRTC's DTLS, TLS to relays and blob servers, and the BIP-340 Schnorr signatures over secp256k1 that Nostr and Blossom require (made with throwaway keys, on envelopes and blobs that are already encrypted). The web app also keeps the TURN password under a non-extractable WebCrypto AES-GCM key (see Limits): a store for a credential, not part of the end-to-end encryption.
 
@@ -112,7 +112,7 @@ Saved contacts were verified when they were saved, and reconnect with a mutually
   - People who connected by identifier are authenticated by that identifier, not by emojis.
 - **Requests by identifier** carry no proof of who sent the envelope. Someone watching the relays who wins a race can make one request or lookup fail (never read or complete it), and a flood of lookups slows answers down.
 - **Memory on phones and in the CLI.** The Rust engine does not wipe every secret from memory after use (decrypted vault records, contact secrets, passphrases). Lock the vault and quit the app when that matters.
-- **The libraries.** pqbox and the crates it builds on (`ml-kem`, `ml-dsa`, `p384` from RustCrypto) have not been independently audited, and pqbox's ML-KEM-1024 + P-384 combiner is its own, modeled on X-Wing but not standardized (see pqbox's threat model). Constant-time behavior is not guaranteed under a JavaScript engine's JIT or WebAssembly engine.
+- **The libraries.** pqbox and the crates it builds on (Cryspen's `libcrux-ml-kem`, whose portable code is formally verified; `ml-dsa`, `p384` and `argon2` from RustCrypto) have not all been independently audited, and pqbox's ML-KEM-1024 + P-384 combiner is its own, modeled on X-Wing but not standardized (see pqbox's threat model). Constant-time behavior is not guaranteed under a JavaScript engine's JIT or WebAssembly engine.
 - **This code has been reviewed by its authors, not independently.** See [docs/AUDIT.md](docs/AUDIT.md) for what was checked, against which literature, and what was fixed.
 
 ## Phones

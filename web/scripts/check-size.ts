@@ -14,7 +14,8 @@ import { gzipSync } from "node:zlib";
 // about 0.6 KB (the offline codes panel now loads on first use).
 export const BUDGET_GZIP = 67 * 1024;
 // 200 KB until pqbox: its pqbox-max suite (ML-KEM-1024, ML-DSA-87, P-384) and the code of the
-// suites it can also read took the core from about 130 KB to 215 KB gzip.
+// suites it can also read took the core from about 130 KB to 215 KB gzip, and pqbox 1.1's
+// ML-KEM (libcrux) to 236 KB.
 export const WASM_BUDGET_GZIP = 240 * 1024;
 const DIST = resolve(import.meta.dir, "../dist");
 

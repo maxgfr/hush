@@ -2,8 +2,10 @@
 //! computed by hush 4.0.0 (the `argon2` crate called directly) and must hold with pqbox's
 //! `password::derive_key`. A vault, a backup and a passphrase link made by 4.0.0 must still open.
 
-use hush_core::link::{LINK_PASS_PARAMS, Link};
-use hush_core::vault::{KdfParams, Vault, argon2id, normalize};
+use hush_core::link::{LINK_PASS_PARAMS, LINK_V3_PASS_PARAMS, Link};
+#[cfg(feature = "nfkc")]
+use hush_core::vault::normalize;
+use hush_core::vault::{KdfParams, V2_KDF, Vault, argon2id};
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
 const SALT: [u8; 16] = [0x11; 16];
@@ -32,10 +34,20 @@ fn argon2id_keys_are_unchanged() {
             "9f2bcbc417a154ea4acc2949eb787e375f4bbbce0bcf48c507c600571bc4ea30",
         ),
         (
-            KdfParams::DEFAULT,
+            V2_KDF,
             "52788f97e33c4b7303bf44bb477bf48441100c40f106ed6509fd2c02f8f5e298",
         ),
     ];
+    // The costs vaults and backups of format 2 are written with.
+    assert_eq!(KdfParams::DEFAULT, V2_KDF);
+    assert_eq!(
+        V2_KDF,
+        KdfParams {
+            m_kib: 64 * 1024,
+            t: 3,
+            p: 1
+        }
+    );
     for (params, want) in cases {
         assert_eq!(
             &*argon2id(PASSWORD, &SALT, params).unwrap(),
@@ -43,7 +55,12 @@ fn argon2id_keys_are_unchanged() {
             "{params:?}"
         );
     }
-    // NFKC first: a decomposed "é" and the "ﬁ" ligature give the key of their composed forms.
+}
+
+/// NFKC first: a decomposed "é" and the "ﬁ" ligature give the key of their composed forms.
+#[cfg(feature = "nfkc")]
+#[test]
+fn passphrases_are_normalized_as_before() {
     assert_eq!(
         &*argon2id(normalize("cafe\u{301} ﬁne").as_bytes(), &SALT, CHEAP).unwrap(),
         hex("7529777dbc55ff25e4c79b0406f469c4a97e21c1fba2ab04a413475b37ee09b6").as_slice()
@@ -101,9 +118,10 @@ fn a_passphrase_link_from_4_0_0_keeps_its_keys() {
         &*link.drop_root_with(Some("link pass"), CHEAP).unwrap(),
         hex("b7cf550d839c4d21b24947fcd4304531621ec62457a50cfe9de884df74352e52").as_slice()
     );
-    // The costs link version 3 implies.
+    // The costs link version 3 implies, and the current links use.
+    assert_eq!(LINK_PASS_PARAMS, LINK_V3_PASS_PARAMS);
     assert_eq!(
-        LINK_PASS_PARAMS,
+        LINK_V3_PASS_PARAMS,
         KdfParams {
             m_kib: 64 * 1024,
             t: 3,

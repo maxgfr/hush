@@ -15,7 +15,7 @@ There is a single cipher suite, pqbox's `pqbox-max`, and nothing is negotiated, 
 - `KEM` = pqbox-max hybrid KEM: ML-KEM-1024 (FIPS 203) + ECDH P-384, combined as `SHA3-256(ss_mlkem || ss_p384 || ct_p384 || pk_p384 || "pqbox/v1/kem-max")`. Keys and ciphertexts in pqbox's format (6-byte header included): encapsulation key 1671 bytes, ciphertext 1671 bytes, shared secret 32 bytes. Invalid P-384 points are rejected.
 - `SealedBox(ek, pt)` = a pqbox sealed box: `KEM` to `ek`, HKDF-SHA-256, XChaCha20-Poly1305. 1711 bytes of overhead. Anonymous.
 - `Sig` = pqbox-max composite signature: ML-DSA-87 (FIPS 204) **and** ECDSA P-384, both of which must verify. Public key 2695 bytes, signature 4729 bytes (headers included).
-- `Argon2id` (RFC 9106) stretches passphrases.
+- `Argon2id` (RFC 9106, version 0x13, no secret or associated data; pqbox's `password::derive_key`) stretches passphrases. Its costs are constants of each format: vaults and backups store theirs in the header, link format 3 implies m = 64 MiB, t = 3, p = 1.
 - Every label is an ASCII string starting with `hush/v1/` or `hush/v2/`, except the handshakes' protocol names (`hush/v3/…`).
 - Integers are big-endian.
 - `b64u` is unpadded base64url with canonical trailing bits.

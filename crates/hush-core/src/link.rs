@@ -67,12 +67,16 @@ impl Mode {
 /// The link format, first field of the fragment.
 pub const LINK_VERSION: &str = "3";
 
-/// Argon2id costs for link passphrases: 64 MiB, 3 passes, 1 lane.
-pub const LINK_PASS_PARAMS: KdfParams = KdfParams {
+/// Argon2id costs for the passphrase of a link of format "3": 64 MiB, 3 passes, 1 lane. A link
+/// does not carry its costs, so changing them takes a new [`LINK_VERSION`].
+pub const LINK_V3_PASS_PARAMS: KdfParams = KdfParams {
     m_kib: 64 * 1024,
     t: 3,
     p: 1,
 };
+
+/// Argon2id costs for passphrases of the current link format ([`LINK_V3_PASS_PARAMS`]).
+pub const LINK_PASS_PARAMS: KdfParams = LINK_V3_PASS_PARAMS;
 
 /// A parsed invitation link.
 #[derive(Clone)]

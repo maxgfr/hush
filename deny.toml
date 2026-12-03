@@ -2,6 +2,21 @@
 
 [graph]
 all-features = true
+# The targets hush ships: the CLI binaries, the web app's WebAssembly core and the phone apps'
+# native libraries. Listing them leaves out dependencies behind custom cfgs that no real build sets:
+# libcrux's `cfg(hax)` (its proof tooling, which pulls the unmaintained proc-macro-error2) and
+# `cfg(valgrind_ct_test)` (a Valgrind binding), both reached through pqbox's ML-KEM.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "wasm32-unknown-unknown",
+    "aarch64-linux-android",
+    "x86_64-linux-android",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+]
 
 [advisories]
 # Any vulnerability fails the build; unmaintained crates are reported for direct and transitive
