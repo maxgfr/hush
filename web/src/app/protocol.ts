@@ -47,6 +47,10 @@ export type ChatMessage =
   | { t: "file-drop"; id: string; hdr: string; srv: string[]; k: string };
 
 export const MAX_TEXT = 16_000;
+/** Longest signed bundle (9,181 bytes, the core's `bundle::MAX_BUNDLE`), in base64url. */
+const MAX_BUNDLE_B64 = 12_242;
+/** Longest contact card (13,912 bytes, the core's `bundle::MAX_CARD`), in base64url. */
+const MAX_CARD_B64 = 18_550;
 export const MAX_NAME = 64;
 export const MAX_FILE = 4 * 1024 * 1024 * 1024;
 
@@ -111,7 +115,7 @@ export function decodeHello(data: Uint8Array): HelloPayload | null {
   const out: HelloPayload = { v: 1 };
   if (isStr(o.name, 256)) out.name = cleanName(o.name);
   if (isStr(o.sdp, 64_000)) out.sdp = o.sdp;
-  if (isStr(o.bundle, 16_000)) out.bundle = o.bundle;
+  if (isStr(o.bundle, MAX_BUNDLE_B64)) out.bundle = o.bundle;
   if (isStr(o.note, 280)) out.note = o.note;
   return out;
 }
@@ -125,7 +129,7 @@ export function decodeCtrl(data: Uint8Array): CtrlMessage | null {
     case "name":
       return isStr(o.name, 256) ? { t: "name", name: cleanName(o.name) } : null;
     case "card":
-      return isStr(o.card, 16_000) ? { t: "card", card: o.card } : null;
+      return isStr(o.card, MAX_CARD_B64) ? { t: "card", card: o.card } : null;
     case "lock":
       return typeof o.locked === "boolean" ? { t: "lock", locked: o.locked } : null;
     default:

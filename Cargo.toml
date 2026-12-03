@@ -26,9 +26,15 @@ opt-level = "z"
 inherits = "release"
 strip = false
 
-# Tests and debug builds run the crypto at full speed: unoptimized SHA-256, Argon2 and ML-KEM make
-# proofs of work and vault unlocks take tens of seconds on CI runners.
+# Tests and debug builds run the crypto at full speed: unoptimized SHA-256, Argon2, ML-KEM, ML-DSA
+# and P-384 make proofs of work, handshakes and vault unlocks take tens of seconds on CI runners.
+[profile.dev.package.pqbox]
+opt-level = 3
 [profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.keccak]
 opt-level = 3
 [profile.dev.package.argon2]
 opt-level = 3
@@ -37,4 +43,20 @@ opt-level = 3
 [profile.dev.package.ml-kem]
 opt-level = 3
 [profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.p384]
+opt-level = 3
+[profile.dev.package.primefield]
+opt-level = 3
+[profile.dev.package.primeorder]
+opt-level = 3
+[profile.dev.package.elliptic-curve]
+opt-level = 3
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
 opt-level = 3

@@ -36,26 +36,6 @@ export interface SignalTransport {
   close(): void;
 }
 
-export type SignalKind = "hello" | "offer" | "answer" | "bye";
-
-/** Plaintext of an envelope. `to` lives inside the ciphertext: relays never learn who talks to whom. */
-export interface SignalMessage {
-  v: 1;
-  id: string;
-  from: string;
-  to?: string;
-  ts: number;
-  kind: SignalKind;
-  /** Offer/answer SDP (non-trickle: ICE candidates are already gathered). */
-  sdp?: string;
-  /** Distinguishes successive negotiations between the same pair. */
-  session?: string;
-  /** Sender's Ed25519 identity key: its hash is `from`. */
-  edPub: string;
-  /** Ed25519 signature over the fields above: proves the sender owns `from`. */
-  sig: string;
-}
-
 export type WebSocketCtor = new (url: string) => WebSocket;
 
 /**

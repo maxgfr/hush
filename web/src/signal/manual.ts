@@ -21,6 +21,66 @@ export function decodeManual(code: string): string | null {
   return /^[A-Za-z0-9_-]{40,}$/.test(wire) ? wire : null;
 }
 
+/**
+ * A post-quantum handshake code (ML-KEM-1024 ciphertexts, ML-DSA-87 signatures)
+ * is too long for one QR code, so beyond this many characters it is shown as
+ * several, each `hushpart:<tag>:<i>/<n>:<chunk>`. The tag (the code's last
+ * characters, from its AEAD tag) keeps parts of different codes apart; the
+ * joined code is then checked like any other, so a forged part only fails.
+ */
+export const PART_PREFIX = "hushpart:";
+export const QR_PART_MAX = 1400;
+const MAX_PARTS = 16;
+
+export function splitManual(code: string, max = QR_PART_MAX): string[] {
+  if (code.length <= max) return [code];
+  const size = Math.ceil(code.length / Math.ceil(code.length / max));
+  const n = Math.ceil(code.length / size);
+  const tag = code.slice(-6);
+  return Array.from(
+    { length: n },
+    (_, i) => `${PART_PREFIX}${tag}:${i + 1}/${n}:${code.slice(i * size, (i + 1) * size)}`,
+  );
+}
+
+export type PartResult = { code: string } | { have: number; total: number };
+
+/** Gathers scanned or pasted parts, in any order, until a whole code is in. */
+export class PartCollector {
+  private tag = "";
+  private total = 0;
+  private readonly parts = new Map<number, string>();
+
+  /** Null when `text` is not a part; else the joined code, or how many parts are in. */
+  add(text: string): PartResult | null {
+    const m = /^hushpart:([A-Za-z0-9_-]{1,16}):(\d{1,2})\/(\d{1,2}):([A-Za-z0-9_:-]+)$/.exec(
+      text.replace(/\s+/g, ""),
+    );
+    if (!m) return null;
+    const [, tag = "", i = "", n = "", chunk = ""] = m;
+    const index = Number(i);
+    const total = Number(n);
+    if (total < 2 || total > MAX_PARTS || index < 1 || index > total) return null;
+    if (tag !== this.tag || total !== this.total) {
+      this.tag = tag;
+      this.total = total;
+      this.parts.clear();
+    }
+    this.parts.set(index, chunk);
+    if (this.parts.size < total) return { have: this.parts.size, total };
+    let code = "";
+    for (let k = 1; k <= total; k++) code += this.parts.get(k) ?? "";
+    this.reset();
+    return { code };
+  }
+
+  reset(): void {
+    this.tag = "";
+    this.total = 0;
+    this.parts.clear();
+  }
+}
+
 export class ManualTransport implements SignalTransport {
   readonly name = "manual" as const;
   private readonly topics = new Map<string, Uint8Array>();

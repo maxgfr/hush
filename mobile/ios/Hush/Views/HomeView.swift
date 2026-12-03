@@ -74,7 +74,7 @@ struct HomeView: View {
             }
 
             Section {
-                Label("X25519 + ML-KEM-768 · Ed25519 + ML-DSA-65", systemImage: "checkmark.shield")
+                Label("ML-KEM-1024 + P-384 · ML-DSA-87 + P-384", systemImage: "checkmark.shield")
                 Label("noServer", systemImage: "globe")
                 Link(destination: URL(string: "https://github.com/maxgfr/hush/blob/main/SECURITY.md")!) {
                     Label("security", systemImage: "doc.text")

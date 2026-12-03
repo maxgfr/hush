@@ -19,9 +19,8 @@ use hush_core::drop::{
     segment_data_len, valid_path,
 };
 use hush_core::identity::Identity;
-use hush_core::kdf::sha256;
+use hush_core::kdf::{Sha256, sha256};
 use hush_core::link::Locator;
-use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::blossom::{self, Blossom, COPIES};
@@ -176,7 +175,7 @@ impl<'a> StreamReader<'a> {
 
     fn finish_file(&mut self) {
         self.file = None;
-        self.hashes.push(std::mem::take(&mut self.hasher).finalize().into());
+        self.hashes.push(std::mem::take(&mut self.hasher).finalize());
         self.idx += 1;
     }
 
@@ -540,7 +539,7 @@ impl<'a> StreamWriter<'a> {
         if let Some(f) = self.file.take() {
             let _ = f.sync_all();
         }
-        self.hashes.push(std::mem::take(&mut self.hasher).finalize().into());
+        self.hashes.push(std::mem::take(&mut self.hasher).finalize());
         self.idx += 1;
     }
 
@@ -667,15 +666,9 @@ mod tests {
         let mut w = StreamWriter::open(&m, tmp.path(), at).unwrap();
         w.write(&stream[seg as usize..]).unwrap();
         let hashes = w.finish().unwrap();
-        assert_eq!(
-            hashes[0],
-            <[u8; 32]>::from(Sha256::digest(&stream[..(seg + 5) as usize]))
-        );
-        assert_eq!(hashes[1], <[u8; 32]>::from(Sha256::digest(b"")));
-        assert_eq!(
-            hashes[2],
-            <[u8; 32]>::from(Sha256::digest(&stream[(seg + 5) as usize..]))
-        );
+        assert_eq!(hashes[0], sha256(&[&stream[..(seg + 5) as usize]]));
+        assert_eq!(hashes[1], sha256(&[b""]));
+        assert_eq!(hashes[2], sha256(&[&stream[(seg + 5) as usize..]]));
     }
 
     #[test]

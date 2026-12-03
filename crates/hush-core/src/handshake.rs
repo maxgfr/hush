@@ -3,10 +3,10 @@
 //! peer. Neither depends on the transport underneath: the same bytes work over WebRTC, LAN TCP,
 //! Bluetooth or a QR code.
 //!
-//! **Link handshake** `hush/v2/link: NNpsk0 + X-Wing` (J = whoever opens the link, C = its creator)
+//! **Link handshake** `hush/v3/link: NNpsk0 + pqbox-max` (J = whoever opens the link, C = its creator)
 //! ```text
 //! prologue, psk = link keys
-//! HS1  J → C   e_J (X-Wing ek)                      MixHash(e_J), MixKey(e_J)
+//! HS1  J → C   e_J (pqbox ek)                       MixHash(e_J), MixKey(e_J)
 //!              AEAD(commit(N_J) || payload1)        (psk-keyed: proves J holds the link)
 //! HS2  C → J   ct = Encap(e_J)                      MixHash(ct), MixKey(ss)
 //!              AEAD(N_C || payload2)                (payload2 = SDP offer)      h2 = h here
@@ -15,12 +15,12 @@
 //! ```
 //! - `MixKey(e_J)` is Noise's validity rule for `psk` handshakes (Noise rev. 34, §9.2): without it
 //!   the key encrypting HS1 depends on the link alone, and every HS1 of a link (each group member
-//!   joining, each retry) would reuse one ChaCha20-Poly1305 key and nonce.
+//!   joining, each retry) would reuse one XChaCha20-Poly1305 key and nonce.
 //! - The SAS covers the transcript up to HS2 and nothing sent after a nonce is revealed. Hashing
 //!   HS3 too would let someone in the middle, playing the joiner, grind its free `payload3` once
 //!   it has seen `N_C` until both sides show the same emojis (about 2^30 tries).
 //!
-//! **Contact handshake** `hush/v1/contact: KKpsk0 + X-Wing` (I = initiator, R = responder), between
+//! **Contact handshake** `hush/v3/contact: KKpsk0 + pqbox-max` (I = initiator, R = responder), between
 //! two identities that already hold each other's signed prekeys (`spk`):
 //! ```text
 //! prologue = ids, psk = contact secret (or the lookup key for a first request)
@@ -43,8 +43,8 @@ use crate::noise::SymmetricState;
 use crate::sas::{self, SAS_LEN};
 use crate::{Error, Result, Rng};
 
-const LINK_PROTOCOL: &[u8] = b"hush/v2/link:NNpsk0+XWing+SHA256+ChaChaPoly";
-const CONTACT_PROTOCOL: &[u8] = b"hush/v1/contact:KKpsk0+XWing+SHA256+ChaChaPoly";
+const LINK_PROTOCOL: &[u8] = b"hush/v3/link:NNpsk0+PqboxMax+SHA256+XChaChaPoly";
+const CONTACT_PROTOCOL: &[u8] = b"hush/v3/contact:KKpsk0+PqboxMax+SHA256+XChaChaPoly";
 
 /// The outcome of a handshake: the root of the session's ratchet.
 pub struct Established {

@@ -28,7 +28,7 @@ test("a folder dropped between two browsers goes peer to peer while both are the
   await alice.page.getByTestId("drop-send").click();
   await expect(alice.page.getByTestId("drop-ready")).toBeVisible({ timeout: 30_000 });
   const link = (await alice.page.getByTestId("drop-link").textContent()) ?? "";
-  expect(link).toMatch(/#2\.d\./);
+  expect(link).toMatch(/#3\.d\./);
 
   const bob = await person(browser, "Bob");
   await bob.page.goto(link.replace("#", "?nosw#"));

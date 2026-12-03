@@ -63,7 +63,7 @@ test("the service worker ignores a cached redirect around the genuine shell", as
     };
     await cache.put(shell, new Response(genuine, { status: 302, headers }));
   });
-  await page.goto(`${BASE}/#2.s.not-a-real-link`);
+  await page.goto(`${BASE}/#3.s.not-a-real-link`);
   await expect(page.getByRole("heading", { name: "Join with a link" })).toBeVisible();
   expect(new URL(page.url()).pathname).not.toContain("pwned");
   await page.reload();

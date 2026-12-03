@@ -110,7 +110,7 @@ fun JoinScreen(vm: MainViewModel, error: Int?, link: String? = null) {
                     value = value,
                     onValueChange = { value = it },
                     label = { Text(stringResource(R.string.paste_link)) },
-                    placeholder = { Text("https://maxgfr.github.io/hush/#2.s.…") },
+                    placeholder = { Text("https://maxgfr.github.io/hush/#3.s.…") },
                     minLines = 3,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth(),

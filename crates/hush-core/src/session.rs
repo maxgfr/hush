@@ -3,12 +3,12 @@
 //! - **Forward secrecy per message**: each (direction, lane) has a KDF chain; every message key is
 //!   used once and forgotten (`mk = HMAC(ck, 1)`, `ck = HMAC(ck, 2)`).
 //! - **Post-compromise security, post-quantum**: every 5 minutes or 1000 messages the initiator
-//!   sends a fresh X-Wing key; the responder encapsulates to it and both move to
+//!   sends a fresh pqbox-max key; the responder encapsulates to it and both move to
 //!   `root' = Extract(root, ss || epoch)`. Old epochs are erased.
 //! - **Length hiding**: every plaintext is Padmé-padded.
 //!
 //! ```text
-//! frame  = v(1) || lane(1) || epoch(u32) || ctr(u64) || ChaCha20-Poly1305(mk, nonce = ctr, aad = header || session_id, padded(type || body))
+//! frame  = v(1) || lane(1) || epoch(u32) || ctr(u64) || XChaCha20-Poly1305(mk, nonce = ctr, aad = header || session_id, padded(type || body))
 //! ```
 
 use std::collections::BTreeMap;

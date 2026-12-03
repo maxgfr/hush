@@ -52,6 +52,10 @@ const fr = {
   pasteCode: "Coller un code",
   noCodeYet: "Aucun code pour l'instant.",
   invalidCode: "Ce n'est pas un code hush.",
+  codeParts:
+    "Ce code est trop long pour un seul QR : montrez chaque partie tour à tour, dans n'importe quel ordre.",
+  codePart: "Partie {i} sur {n}",
+  partsScanned: "{have} parties sur {n} lues, montrez la suivante.",
   pasteLink: "Collez le lien reçu",
   scanQr: "Scanner un QR code",
   join: "Rejoindre",
@@ -151,7 +155,7 @@ const fr = {
   // Identity
   idTitle: "Votre identifiant",
   idIntro:
-    "Pas d'inscription : cet identifiant est calculé sur votre appareil à partir de vos clés publiques (Ed25519 + ML-DSA-65). Personne ne peut l'usurper.",
+    "Pas d'inscription : cet identifiant est calculé sur votre appareil à partir de vos clés publiques (ML-DSA-87 + ECDSA P-384). Personne ne peut l'usurper.",
   idCreate: "Créer mon identifiant",
   reachable: "Joignable par mon identifiant",
   reachableHint:
@@ -183,7 +187,7 @@ const fr = {
   update: "Une nouvelle version est prête.",
   reload: "Mettre à jour",
   close: "Fermer",
-  newSessionStarted: "Session chiffrée établie (X25519 + ML-KEM-768).",
+  newSessionStarted: "Session chiffrée établie (ML-KEM-1024 + P-384).",
   joinedSuffix: "a rejoint",
   renamed: "{old} s'appelle maintenant {name}.",
   lockedBy: "{name} a verrouillé le salon.",
@@ -252,6 +256,9 @@ const en: Record<Key, string> = {
   pasteCode: "Paste a code",
   noCodeYet: "No code yet.",
   invalidCode: "This is not a hush code.",
+  codeParts: "This code is too long for one QR: show each part in turn, in any order.",
+  codePart: "Part {i} of {n}",
+  partsScanned: "{have} of {n} parts read, show the next one.",
   pasteLink: "Paste the link you received",
   scanQr: "Scan a QR code",
   join: "Join",
@@ -346,7 +353,7 @@ const en: Record<Key, string> = {
   wantsToConnect: "{name} ({id}) wants to contact you.",
   idTitle: "Your identifier",
   idIntro:
-    "No sign-up: this identifier is computed on your device from your public keys (Ed25519 + ML-DSA-65). Nobody can impersonate it.",
+    "No sign-up: this identifier is computed on your device from your public keys (ML-DSA-87 + ECDSA P-384). Nobody can impersonate it.",
   idCreate: "Create my identifier",
   reachable: "Reachable by my identifier",
   reachableHint:
@@ -376,7 +383,7 @@ const en: Record<Key, string> = {
   update: "A new version is ready.",
   reload: "Update",
   close: "Close",
-  newSessionStarted: "Encrypted session established (X25519 + ML-KEM-768).",
+  newSessionStarted: "Encrypted session established (ML-KEM-1024 + P-384).",
   joinedSuffix: "joined",
   renamed: "{old} is now called {name}.",
   lockedBy: "{name} locked the room.",

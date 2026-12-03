@@ -11,7 +11,7 @@
     <string name="my_id">My identifier</string>
     <string name="settings">Settings</string>
     <string name="conversations">Open conversations</string>
-    <string name="crypto_facts" translatable="false">X25519 + ML-KEM-768 · Ed25519 + ML-DSA-65</string>
+    <string name="crypto_facts" translatable="false">ML-KEM-1024 + P-384 · ML-DSA-87 + P-384</string>
 
     <string name="kind_direct">One-to-one</string>
     <string name="kind_direct_hint">The first person to open the link takes it. Nobody else can use it afterwards.</string>
@@ -89,7 +89,7 @@
     <string name="lock">Lock the room</string>
     <string name="unlock">Unlock the room</string>
     <string name="locked">Room locked: nobody else can join.</string>
-    <string name="new_session_started">Encrypted session established (X25519 + ML-KEM-768).</string>
+    <string name="new_session_started">Encrypted session established (ML-KEM-1024 + P-384).</string>
     <string name="notice_joined">%1$s joined</string>
     <string name="notice_left">%1$s left</string>
     <string name="renamed">%1$s is now called %2$s.</string>
@@ -153,7 +153,7 @@
     <string name="decline">Decline</string>
     <string name="wants_to_connect">%1$s (%2$s) wants to contact you.</string>
 
-    <string name="id_intro">No sign-up: this identifier is computed on your device from your public keys (Ed25519 + ML-DSA-65). Nobody can impersonate it.</string>
+    <string name="id_intro">No sign-up: this identifier is computed on your device from your public keys (ML-DSA-87 + ECDSA P-384). Nobody can impersonate it.</string>
     <string name="id_create">Create my identifier</string>
     <string name="reachable">Reachable by my identifier</string>
     <string name="reachable_hint">While hush is open, people who know your identifier can send you a request. Off, nobody can find you.</string>

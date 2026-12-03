@@ -41,7 +41,7 @@ object LinkInput {
     private val URL = Regex("""https://maxgfr\.github\.io/hush/\S*#\S+""")
 
     /**
-     * The link inside shared text ("Join me: https://…#2.s…"), or the text itself when it holds
+     * The link inside shared text ("Join me: https://…#3.s…"), or the text itself when it holds
      * no URL (a bare fragment, which the engine also reads). Null for nothing at all.
      */
     fun extract(text: String?): String? {

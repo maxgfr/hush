@@ -20,10 +20,10 @@ use anyhow::{Result, anyhow, bail};
 use hush_core::bundle::Bundle;
 use hush_core::envelope::{BROADCAST, Envelope, PeerTag, kind};
 use hush_core::handshake::{Established, LinkCreator, LinkCreatorPending, LinkJoiner, LinkJoinerReady};
+use hush_core::kdf::Sha256;
 use hush_core::link::{Link, LinkKeys, Locator, Mode};
 use hush_core::session::{Session, lane};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::api::{

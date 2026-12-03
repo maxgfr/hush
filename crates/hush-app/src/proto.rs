@@ -21,6 +21,11 @@ pub struct Hello {
     pub note: Option<String>,
 }
 
+/// Base64url length of `n` bytes, for the size limits of encoded fields.
+const fn b64_len(n: usize) -> usize {
+    (4 * n).div_ceil(3)
+}
+
 fn str_max(v: &Value, max: usize) -> Option<&str> {
     v.as_str().filter(|s| s.chars().count() <= max)
 }
@@ -41,7 +46,7 @@ pub fn parse_hello(b: &[u8]) -> Option<Hello> {
     Some(Hello {
         name: str_max(&v["name"], 256).map(clean_name).unwrap_or_default(),
         sdp: str_max(&v["sdp"], 64_000).map(str::to_string),
-        bundle: str_max(&v["bundle"], 16_000).map(str::to_string),
+        bundle: str_max(&v["bundle"], b64_len(hush_core::bundle::MAX_BUNDLE)).map(str::to_string),
         note: str_max(&v["note"], 280).map(|s| crate::text::clean_text(s).trim().to_string()),
     })
 }
@@ -72,7 +77,7 @@ pub fn parse_ctrl(b: &[u8]) -> Option<Ctrl> {
     match v["t"].as_str()? {
         "verified" => Some(Ctrl::Verified),
         "name" => str_max(&v["name"], 256).map(|n| Ctrl::Name(clean_name(n))),
-        "card" => str_max(&v["card"], 16_000).map(|c| Ctrl::Card(c.to_string())),
+        "card" => str_max(&v["card"], b64_len(hush_core::bundle::MAX_CARD)).map(|c| Ctrl::Card(c.to_string())),
         "lock" => v["locked"].as_bool().map(Ctrl::Lock),
         _ => None,
     }

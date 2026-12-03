@@ -3,12 +3,15 @@ import type { JSX } from "preact";
 import { useMemo } from "preact/hooks";
 import { encode } from "uqr";
 
-export function QrCode(props: { value: string; label: string; size?: number }): JSX.Element {
+export function QrCode(props: { value: string; label: string; size?: number }): JSX.Element | null {
   const path = useMemo(() => {
-    const { data, size } = encode(props.value, {
-      ecc: props.value.length > 600 ? "L" : "M",
-      border: 2,
-    });
+    let qr: ReturnType<typeof encode>;
+    try {
+      qr = encode(props.value, { ecc: props.value.length > 600 ? "L" : "M", border: 2 });
+    } catch {
+      return null; // longer than a QR code holds: callers split it (see splitManual)
+    }
+    const { data, size } = qr;
     let d = "";
     for (let y = 0; y < size; y++) {
       const row = data[y] ?? [];
@@ -16,6 +19,7 @@ export function QrCode(props: { value: string; label: string; size?: number }): 
     }
     return { d, size };
   }, [props.value]);
+  if (!path) return null;
   return (
     <svg
       class="qr"

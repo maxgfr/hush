@@ -2,16 +2,19 @@
 //! and then only behind a passphrase.
 //!
 //! ```text
-//! header = "HUSHVT" || v || m_kib(u32) || t(u32) || p(u32) || salt(16) || XChaCha(KEK, aad = header prefix, DEK)
+//! header = "HUSHVT" || v || m_kib(u32) || t(u32) || p(u32) || salt(16) || XAEAD(KEK, aad = header prefix, DEK)
 //! KEK    = Argon2id(NFKC(passphrase), salt, m, t, p)
-//! record = XChaCha(DEK_rec, aad = "hush/v1/vault/rec" || kind || 0 || id, plaintext)
+//! record = XAEAD(DEK_rec, aad = "hush/v1/vault/rec" || kind || 0 || id, plaintext)
 //! index  = HMAC(DEK_idx, kind || 0 || id)[..16]    storage keys never reveal contact ids
 //! ```
+//! `XAEAD` is pqbox's XChaCha20-Poly1305 format, HMAC and Expand come from pqbox too. Argon2id is
+//! the `argon2` crate (the release pqbox pins): pqbox 1.x only exposes it as PHC password hashing,
+//! with a random salt and no key output, and a key must be derived again from the stored salt.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use zeroize::Zeroizing;
 
-use crate::aead::{TAG_LEN, XNONCE_LEN, xopen, xseal};
+use crate::aead::{XSEAL_OVERHEAD, xopen, xseal};
 use crate::kdf::{expand32, hmac};
 use crate::{Error, Result, Rng, VERSION};
 
@@ -165,10 +168,7 @@ impl Vault {
     /// # Errors
     /// [`Error::Decrypt`] for a wrong passphrase, [`Error::Malformed`] for a corrupt header.
     pub fn unlock(passphrase: &str, header: &[u8]) -> Result<Self> {
-        if header.len() != HEADER_PREFIX_LEN + XNONCE_LEN + 32 + TAG_LEN
-            || &header[..6] != MAGIC
-            || header[6] != VERSION
-        {
+        if header.len() != HEADER_PREFIX_LEN + XSEAL_OVERHEAD + 32 || &header[..6] != MAGIC || header[6] != VERSION {
             return Err(Error::Malformed);
         }
         let params = KdfParams::decode(&header[7..19])?;

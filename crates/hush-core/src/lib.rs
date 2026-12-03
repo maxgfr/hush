@@ -4,11 +4,12 @@
 //! later the mobile apps (through UniFFI). The core never touches the network, the disk or the
 //! clock: hosts pass bytes in, get bytes out, and hand it `now_ms` and a CSPRNG.
 //!
-//! One cipher suite, no negotiation:
-//! - key exchange: X-Wing (X25519 + ML-KEM-768),
-//! - signatures: Ed25519 AND ML-DSA-65 (both must verify),
-//! - AEAD: ChaCha20-Poly1305 on the wire, XChaCha20-Poly1305 at rest,
-//! - KDF: HKDF-SHA-256 / HMAC-SHA-256, Argon2id for passphrases.
+//! Every primitive comes from [pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`. One
+//! cipher suite, no negotiation:
+//! - key exchange and sealed boxes: ML-KEM-1024 + ECDH P-384,
+//! - signatures: composite ML-DSA-87 + ECDSA P-384 (both must verify),
+//! - AEAD: XChaCha20-Poly1305,
+//! - KDF: HKDF-SHA-256 / HMAC-SHA-256, SHA-256; Argon2id for passphrases.
 //!
 //! See `PROTOCOL.md` at the repository root for the byte-level specification.
 #![forbid(unsafe_code)]
@@ -39,7 +40,7 @@ pub mod vault;
 pub use error::{Error, Result};
 
 /// The protocol version carried by every versioned structure.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// A CSPRNG as the core expects it (rand_core 0.10, infallible).
 pub trait Rng: rand_core::CryptoRng {}

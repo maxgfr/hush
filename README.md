@@ -1,6 +1,6 @@
 # hush
 
-**Talk without leaving a trace.** Create a link, send it, talk. Everything is end-to-end encrypted with post-quantum cryptography, there is no account and no server, and when you end the conversation every key is erased.
+**Talk without leaving a trace.** Create a link, send it, talk. Everything is end-to-end encrypted with hybrid post-quantum cryptography ([pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`), there is no account and no server, and when you end the conversation every key is erased.
 
 **→ [maxgfr.github.io/hush](https://maxgfr.github.io/hush/)** · installable as an app (PWA) · CLI: `brew install maxgfr/tap/hush`
 
@@ -8,7 +8,7 @@
 
 1. **You create a link.** It holds a random 256-bit secret in its `#fragment`, which browsers never send to any server. It expires (10 min to 7 days), a one-to-one link works only once, and it can also require a passphrase that you give another way.
 2. **The other person opens it.** The two devices find each other through public Nostr relays and WebTorrent trackers, or through QR codes with no network at all. Those only ever see a topic that changes daily and ciphertext.
-3. **A post-quantum handshake runs.** It uses X-Wing (X25519 + ML-KEM-768), keyed by the link, and everything after it, including your IP addresses, is encrypted. You compare 5 emojis: if they match, nobody is sitting between you.
+3. **A post-quantum handshake runs.** It uses a hybrid key exchange, ML-KEM-1024 + ECDH P-384, keyed by the link, and everything after it, including your IP addresses, is encrypted. You compare 5 emojis: if they match, nobody is sitting between you.
 4. **You talk.** Messages go peer to peer over WebRTC, or are relayed (still end-to-end encrypted) when no direct path exists. They travel in a ratchet:
    - a new key for every message (forward secrecy);
    - a fresh post-quantum key exchange every 5 minutes (post-compromise security);
@@ -22,37 +22,39 @@
 | Files | Up to 4 GB, files and folders, sent peer to peer and checked with SHA-256. Without a direct path they come through a sealed copy. |
 | Drops | Send files by link, like a transfer service: peer to peer while you are both online, otherwise from a sealed copy on public blob servers that only ever see ciphertext. One-time or not, with a passphrase, or sealed to contacts or yourself so the link holds no key. |
 | Disappearing messages | A timer from 30 s to 1 week, enforced on both sides. |
-| Identifier, no sign-up | `hush1…` is computed on your device from your public keys (Ed25519 + ML-DSA-65), so nobody can impersonate it. |
+| Identifier, no sign-up | `hush1…` is computed on your device from your public signing key (ML-DSA-87 + ECDSA P-384), so nobody can impersonate it. |
 | Contacts (opt-in) | Reconnect later without a new link. Saved contacts are kept in an encrypted vault (Argon2id + XChaCha20-Poly1305) that only your passphrase opens. |
 | Requests by identifier (opt-in) | Someone who knows your identifier can ask to talk, with a proof of work against spam, and only once you accept. |
 | Encrypted backups | One file with your identifier, contacts and any history you chose to keep. The CLI reads the same format. |
 | Offline | Swap the handshake as QR codes on a shared Wi-Fi or hotspot, with no Internet at all. |
 
-The cryptography (key exchange, signatures, ratchet, envelopes, vault, backups) is a single Rust crate. It is compiled to WebAssembly for the web app. Natively, it powers the engine shared by the CLI and the Android and iOS apps, which also talk over Bluetooth and Wi-Fi with no network at all. See [PROTOCOL.md](PROTOCOL.md) for every byte and [SECURITY.md](SECURITY.md) for what is protected and what is not.
+The protocol (handshakes, ratchet, envelopes, vault, backups, drops) is a single Rust crate, and every cryptographic primitive in it comes from [pqbox](https://github.com/maxgfr/pqbox). It is compiled to WebAssembly for the web app. Natively, it powers the engine shared by the CLI and the Android and iOS apps, which also talk over Bluetooth and Wi-Fi with no network at all. See [PROTOCOL.md](PROTOCOL.md) for every byte and [SECURITY.md](SECURITY.md) for what is protected and what is not.
 
 ## Cryptography
 
+Every primitive comes from [pqbox](https://github.com/maxgfr/pqbox) (`pqbox` 1.x on crates.io), with its strongest default suite, `pqbox-max`. There is one suite and nothing is negotiated.
+
 | Purpose | Algorithm | Strength |
 |---|---|---|
-| Key exchange | X-Wing: X25519 + ML-KEM-768 (FIPS 203) | NIST category 3. Safe as long as either half holds. |
-| Signatures | Ed25519 **and** ML-DSA-65 (FIPS 204), both required | Category 3, conjunctive. |
-| Encryption | ChaCha20-Poly1305 (XChaCha20-Poly1305 at rest) | 256-bit keys. |
-| Key derivation | HKDF-SHA-256, Argon2id (64 MiB) for passphrases | |
+| Key exchange (handshakes, rekeys, drops sealed to contacts) | Hybrid KEM: ML-KEM-1024 (FIPS 203) + ECDH P-384 | NIST category 5 for ML-KEM-1024. Safe as long as either half holds. |
+| Signatures (identities, contact cards, signed drops) | Composite ML-DSA-87 (FIPS 204) **and** ECDSA P-384, both required | Category 5 for ML-DSA-87. |
+| Encryption | XChaCha20-Poly1305 | 256-bit keys. |
+| Key derivation | HKDF-SHA-256, HMAC-SHA-256; Argon2id (64 MiB, 3 passes) for passphrases | |
 | Verification | 5-emoji SAS from committed nonces | 2⁻³⁰ per attempt. |
 
-That is much stronger than RSA, which a quantum computer breaks outright. It still is not "uncrackable": [SECURITY.md](SECURITY.md) lists the limits honestly.
+That is much stronger than RSA, which a quantum computer breaks outright. It still is not "uncrackable": [SECURITY.md](SECURITY.md) lists the limits honestly. The layers underneath hush's own encryption are not post-quantum and are not relied on: WebRTC's DTLS, TLS to relays and blob servers, and the throwaway secp256k1 signatures the Nostr and Blossom protocols require. They only ever carry hush's ciphertext.
 
 ## CLI
 
 ```bash
 brew install maxgfr/tap/hush
 hush chat                                   # prints a link (and a QR code), then chat in the terminal
-hush chat 'https://maxgfr.github.io/hush/#2.s.…'
+hush chat 'https://maxgfr.github.io/hush/#3.s.…'
 hush send report.pdf photos/                # prints a link: peer to peer now, a sealed copy for later
 hush send film.mkv --p2p-only               # nothing stored: the link works while this runs
 hush send contrat.pdf --to Alice --identity hush-backup.hush   # sealed to a contact, signed by you
-hush receive 'https://maxgfr.github.io/hush/#2.d.…' --out ~/Downloads
-hush drop rm 'https://maxgfr.github.io/hush/#2.d.…'           # delete the sealed copy
+hush receive 'https://maxgfr.github.io/hush/#3.d.…' --out ~/Downloads
+hush drop rm 'https://maxgfr.github.io/hush/#3.d.…'           # delete the sealed copy
 hush backup inspect hush-backup.hush        # read a backup made by the web app
 hush new --group --expires 1440             # just print a link
 ```
@@ -95,7 +97,7 @@ bun run test:e2e       # Playwright: browsers, phones, CLI and engine interop
 ```
 
 ```
-crates/hush-core    the protocol: X-Wing, ML-DSA, handshakes, ratchet, envelopes, vault, backups, framing
+crates/hush-core    the protocol over pqbox: handshakes, ratchet, envelopes, identities, vault, backups, drops, framing
 crates/hush-wasm    WebAssembly bindings for the web app
 crates/hush-app     the engine shared by the CLI and the phones: conversations, contacts, vault, every transport
 crates/hush-cli     the `hush` command

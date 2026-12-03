@@ -25,7 +25,7 @@ struct JoinView: View {
                 }
             } else {
                 Section("pasteLink") {
-                    TextField("https://maxgfr.github.io/hush/#2.s.…", text: $model.input, axis: .vertical)
+                    TextField("https://maxgfr.github.io/hush/#3.s.…", text: $model.input, axis: .vertical)
                         .lineLimit(3...6)
                         .plainInput()
                         .font(.callout.monospaced())

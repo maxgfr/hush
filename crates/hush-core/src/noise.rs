@@ -1,5 +1,5 @@
 //! The Noise symmetric state (Noise spec §5.2), with KEM shared secrets mixed in like DH results
-//! (as in PQNoise). SHA-256, HKDF and ChaCha20-Poly1305 throughout.
+//! (as in PQNoise). SHA-256, HKDF and XChaCha20-Poly1305 throughout, all from pqbox.
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 

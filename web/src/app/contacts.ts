@@ -132,6 +132,12 @@ export class Contacts {
   private lastLookupReply = 0;
   private readonly received = new WeakMap<PeerConn, BundleInfo>();
   private readonly secrets = new WeakMap<PeerConn, Uint8Array>();
+  /**
+   * Contacts saved from a conversation still going on: no second session while it lasts (the
+   * Rust engine, as the other side, counts that conversation as the contact's and drops a
+   * handshake started meanwhile, leaving us waiting it out). Once it ends, we say we are here.
+   */
+  private readonly talking = new Map<string, PeerConn>();
   private reach: { channel: Channel; off: () => void } | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -281,11 +287,30 @@ export class Contacts {
       added: existing?.added ?? Date.now(),
       history: existing?.history ?? false,
     });
+    if (chat && !(chat instanceof ContactChat)) this.follow(key, peer);
     this.watch();
     if (!existing)
       chat?.announce(
         t("contactSaved", { name: info.name || peer.name.value || info.id.slice(0, 12) }),
       );
+  }
+
+  private follow(key: string, peer: PeerConn): void {
+    this.talking.set(key, peer);
+    const stop = effect(() => {
+      if (peer.state.value !== "closed") return;
+      queueMicrotask(() => stop());
+      if (this.talking.get(key) !== peer) return;
+      this.talking.delete(key);
+      this.here(key);
+    });
+  }
+
+  /** Connected to that contact, in its own chat or in the conversation it was saved from. */
+  private inTouch(key: string): boolean {
+    if (this.chats.value.get(key)?.connected.value) return true;
+    const peer = this.talking.get(key);
+    return !!peer && peer.state.value !== "closed";
   }
 
   isSaved(peer: PeerConn): boolean {
@@ -317,8 +342,7 @@ export class Contacts {
     }
     if (!this.timer) {
       this.timer = setInterval(() => {
-        for (const k of this.listening.keys())
-          if (!this.chats.value.get(k)?.connected.value) this.here(k);
+        for (const k of this.listening.keys()) if (!this.inTouch(k)) this.here(k);
       }, HERE_MS);
     }
   }
@@ -331,6 +355,7 @@ export class Contacts {
       l.channel.free();
     }
     this.listening.clear();
+    this.talking.clear();
     for (const c of this.chats.value.values()) c.end();
     this.setReachable(false);
   }
@@ -354,7 +379,7 @@ export class Contacts {
       case Kind.HERE: {
         if (hex(env.body) !== key) return;
         this.online.value = new Set([...this.online.value, key]);
-        if (this.chats.value.get(key)?.connected.value || this.busy(key)) return;
+        if (this.inTouch(key) || this.busy(key)) return;
         if (hex(me.idHash) < key) void this.initiate(c, env.from, null);
         else if (!env.to) this.here(key, env.from); // let them know we are here: they start
         break;

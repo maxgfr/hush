@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { splitManual } from "../src/signal/manual";
 import { close, createLink, open, person, sas, say } from "./helpers";
 
 const OFFLINE = { nostr: false, torrent: false };
@@ -32,7 +33,12 @@ test("no network at all: the handshake travels as hand-carried codes", async ({ 
   expect(hs1.startsWith("hushcode:")).toBe(true);
   await paste(alice.page, hs1);
   const hs2 = await code(alice.page);
-  await paste(bob.page, hs2);
+  // A post-quantum handshake code does not fit one QR: it is shown in parts,
+  // which the other side can take one by one, in any order.
+  const parts = splitManual(hs2);
+  expect(parts.length).toBeGreaterThan(1);
+  await expect(alice.page.getByRole("img", { name: `Part 1 of ${parts.length}` })).toBeVisible();
+  for (const part of parts.reverse()) await paste(bob.page, part);
   await expect(bob.page.getByTestId("sas")).toBeVisible();
   const hs3 = await code(bob.page, hs1);
   await paste(alice.page, hs3);

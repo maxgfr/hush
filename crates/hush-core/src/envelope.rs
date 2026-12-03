@@ -2,7 +2,8 @@
 //! a topic and ciphertext; sender, recipient, kind, time and length are all inside.
 //!
 //! ```text
-//! envelope = v(1) || nonce(24) || XChaCha(env_key, aad = "hush/v1/env" || v || topic, padded(inner))
+//! envelope = v(1) || XAEAD(env_key, aad = "hush/v1/env" || v || topic, padded(inner))
+//! XAEAD    = pqbox XChaCha20-Poly1305: header(6) || nonce(24) || ciphertext || tag
 //! inner    = ts_ms(u64) || from(16) || to(16, zero = everyone) || kind(1) || body
 //! ```
 
@@ -150,11 +151,10 @@ impl ReplayGuard {
         if env.ts_ms.saturating_add(max_age_ms) < now_ms || env.ts_ms > now_ms.saturating_add(max_age_ms) {
             return Err(Error::Expired);
         }
-        let nonce: [u8; 24] = data
-            .get(1..25)
-            .ok_or(Error::Malformed)?
-            .try_into()
-            .map_err(|_| Error::Malformed)?;
+        let nonce = data
+            .get(1..)
+            .and_then(crate::aead::xseal_nonce)
+            .ok_or(Error::Malformed)?;
         while let Some(&(expiry, old)) = self.by_expiry.first()
             && expiry < now_ms
         {

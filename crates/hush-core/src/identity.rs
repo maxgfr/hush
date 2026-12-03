@@ -1,35 +1,31 @@
 //! Long-term identity: one 32-byte seed from which every key is derived.
 //!
-//! Signatures are hybrid and conjunctive: `Ed25519(m) || ML-DSA-65(m)`, and both must verify.
-//! The signed message starts with the signer's identifier hash, so a signature cannot be lifted
-//! from one identity to another or stripped down to a single algorithm.
+//! Signatures are pqbox composite signatures, suite `pqbox-max`: ML-DSA-87 **and** ECDSA P-384,
+//! both of which must verify. The signed message starts with the signer's identifier hash and a
+//! purpose label, so a signature cannot be lifted from one identity or use to another.
 
-use ed25519_dalek::{Signature as EdSignature, SigningKey as EdSigningKey, VerifyingKey as EdVerifyingKey};
-use ml_dsa::{
-    EncodedVerifyingKey, MlDsa65, Signature as MlSignature, SigningKey as MlSigningKey, VerifyingKey as MlVerifyingKey,
-};
+use pqbox::format::HEADER_LEN;
+use pqbox::sign::{PublicKey, SecretKey, Signature};
 use zeroize::Zeroizing;
 
-use crate::kdf::{expand32, sha256};
-use crate::kem::KemSecret;
+use crate::kdf::{expand_into, expand32, sha256};
+use crate::kem::{KemSecret, SUITE};
 use crate::{Error, Result, Rng};
 
-pub const ED_PK_LEN: usize = 32;
-pub const MLDSA_PK_LEN: usize = 1952;
-pub const ED_SIG_LEN: usize = 64;
-pub const MLDSA_SIG_LEN: usize = 3309;
-/// Length of a hybrid signature.
-pub const SIG_LEN: usize = ED_SIG_LEN + MLDSA_SIG_LEN;
+/// Length of a public signing key, pqbox header included (ML-DSA-87 ‖ P-384 point).
+pub const PK_LEN: usize = HEADER_LEN + 2592 + 97;
+/// Length of a signature, pqbox header included (ML-DSA-87 ‖ ECDSA `r‖s`).
+pub const SIG_LEN: usize = HEADER_LEN + 4627 + 96;
+/// Raw `pqbox-max` signing key: the ML-DSA seed, then the P-384 scalar.
+const RAW_SK_LEN: usize = 32 + 48;
 /// Signed prekeys rotate every week.
 pub const SPK_PERIOD_DAYS: u32 = 7;
-
-const MLDSA_CONTEXT: &[u8] = b"hush/v1";
 
 /// The public half of an identity.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PublicIdentity {
-    ed_pk: [u8; ED_PK_LEN],
-    mldsa_pk: Vec<u8>,
+    key: PublicKey,
+    bytes: Vec<u8>,
     id_hash: [u8; 32],
 }
 
@@ -39,10 +35,10 @@ impl core::fmt::Debug for PublicIdentity {
     }
 }
 
-/// `SHA-256("hush/v1/id" || ed_pk || mldsa_pk)`; fixed-length inputs make it unambiguous.
+/// `SHA-256("hush/v1/id" || pk)`, `pk` being the pqbox public key (fixed length).
 #[must_use]
-pub fn id_hash(ed_pk: &[u8; ED_PK_LEN], mldsa_pk: &[u8]) -> [u8; 32] {
-    sha256(&[b"hush/v1/id", ed_pk, mldsa_pk])
+pub fn id_hash(pk: &[u8]) -> [u8; 32] {
+    sha256(&[b"hush/v1/id", pk])
 }
 
 fn signed_message(id_hash: &[u8; 32], purpose: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -56,32 +52,32 @@ fn signed_message(id_hash: &[u8; 32], purpose: &[u8], msg: &[u8]) -> Vec<u8> {
 }
 
 impl PublicIdentity {
-    /// Builds a public identity from raw keys, checking they parse.
+    fn from_parsed(key: PublicKey) -> Self {
+        let bytes = key.to_bytes();
+        Self {
+            id_hash: id_hash(&bytes),
+            key,
+            bytes,
+        }
+    }
+
+    /// Builds a public identity from its serialized pqbox public key, checking it parses.
     ///
     /// # Errors
-    /// [`Error::Malformed`] when a key has the wrong length or encoding.
-    pub fn from_keys(ed_pk: &[u8], mldsa_pk: &[u8]) -> Result<Self> {
-        let ed_pk: [u8; ED_PK_LEN] = ed_pk.try_into().map_err(|_| Error::Malformed)?;
-        EdVerifyingKey::from_bytes(&ed_pk).map_err(|_| Error::Malformed)?;
-        if mldsa_pk.len() != MLDSA_PK_LEN {
+    /// [`Error::Malformed`] when the key has the wrong length, suite or encoding.
+    pub fn from_key(pk: &[u8]) -> Result<Self> {
+        if pk.len() != PK_LEN {
             return Err(Error::Malformed);
         }
-        let id_hash = id_hash(&ed_pk, mldsa_pk);
-        Ok(Self {
-            ed_pk,
-            mldsa_pk: mldsa_pk.to_vec(),
-            id_hash,
-        })
+        Ok(Self::from_parsed(
+            PublicKey::from_bytes(pk).map_err(|_| Error::Malformed)?,
+        ))
     }
 
+    /// The serialized pqbox public key ([`PK_LEN`] bytes).
     #[must_use]
-    pub fn ed_pk(&self) -> &[u8; ED_PK_LEN] {
-        &self.ed_pk
-    }
-
-    #[must_use]
-    pub fn mldsa_pk(&self) -> &[u8] {
-        &self.mldsa_pk
+    pub fn key(&self) -> &[u8] {
+        &self.bytes
     }
 
     #[must_use]
@@ -95,38 +91,26 @@ impl PublicIdentity {
         crate::id::encode(&self.id_hash)
     }
 
-    /// Verifies a hybrid signature made by [`Identity::sign`] with the same `purpose`.
+    /// Verifies a signature made by [`Identity::sign`] with the same `purpose`.
     ///
     /// # Errors
-    /// [`Error::Malformed`] for a wrong length, [`Error::BadSignature`] if either half fails.
+    /// [`Error::Malformed`] for a signature that does not parse, [`Error::BadSignature`] if
+    /// either component fails.
     pub fn verify(&self, purpose: &[u8], msg: &[u8], sig: &[u8]) -> Result<()> {
         if sig.len() != SIG_LEN {
             return Err(Error::Malformed);
         }
-        let m = signed_message(&self.id_hash, purpose, msg);
-        let ed = EdVerifyingKey::from_bytes(&self.ed_pk).map_err(|_| Error::Malformed)?;
-        let ed_sig = EdSignature::from_slice(&sig[..ED_SIG_LEN]).map_err(|_| Error::Malformed)?;
-        let ed_ok = ed.verify_strict(&m, &ed_sig).is_ok();
-
-        let enc = EncodedVerifyingKey::<MlDsa65>::try_from(self.mldsa_pk.as_slice()).map_err(|_| Error::Malformed)?;
-        let ml = MlVerifyingKey::<MlDsa65>::decode(&enc);
-        let ml_ok = match MlSignature::<MlDsa65>::try_from(&sig[ED_SIG_LEN..]) {
-            Ok(ml_sig) => ml.verify_with_context(&m, MLDSA_CONTEXT, &ml_sig),
-            Err(_) => false,
-        };
-        if ed_ok && ml_ok {
-            Ok(())
-        } else {
-            Err(Error::BadSignature)
-        }
+        let sig = Signature::from_bytes(sig).map_err(|_| Error::Malformed)?;
+        self.key
+            .verify(&signed_message(&self.id_hash, purpose, msg), &sig)
+            .map_err(|_| Error::BadSignature)
     }
 }
 
 /// A full identity with its private keys. Zeroized on drop.
 pub struct Identity {
     seed: Zeroizing<[u8; 32]>,
-    ed: EdSigningKey,
-    mldsa: Box<MlSigningKey<MlDsa65>>,
+    key: SecretKey,
     public: PublicIdentity,
 }
 
@@ -142,25 +126,21 @@ impl Identity {
     }
 
     /// Re-creates an identity from its seed (as stored in the vault or a backup).
+    ///
+    /// The raw signing key is `Expand(seed, "hush/v1/identity/sign" || u8(i), 80)`, for the first
+    /// `i` whose P-384 scalar is valid (`i = 0` but with probability about 2^-190).
     #[must_use]
     pub fn from_seed(seed: [u8; 32]) -> Self {
-        let ed_seed = Zeroizing::new(expand32(&seed, b"hush/v1/identity/ed25519", &[]));
-        let ml_seed = Zeroizing::new(expand32(&seed, b"hush/v1/identity/mldsa65", &[]));
-        let ed = EdSigningKey::from_bytes(&ed_seed);
-        let mldsa = Box::new(MlSigningKey::<MlDsa65>::from_seed(&(*ml_seed).into()));
-        let ed_pk = ed.verifying_key().to_bytes();
-        let mldsa_pk = mldsa.expanded_key().verifying_key().encode().to_vec();
-        let public = PublicIdentity {
-            id_hash: id_hash(&ed_pk, &mldsa_pk),
-            ed_pk,
-            mldsa_pk,
-        };
-        Self {
-            seed: Zeroizing::new(seed),
-            ed,
-            mldsa,
-            public,
-        }
+        let seed = Zeroizing::new(seed);
+        let key = (0..=u8::MAX)
+            .find_map(|i| {
+                let mut raw = Zeroizing::new([0u8; RAW_SK_LEN]);
+                expand_into(&seed, b"hush/v1/identity/sign", &[&[i]], &mut *raw);
+                SecretKey::from_raw(SUITE, &*raw).ok()
+            })
+            .expect("a valid P-384 scalar within 256 tries");
+        let public = PublicIdentity::from_parsed(key.public_key().clone());
+        Self { seed, key, public }
     }
 
     #[must_use]
@@ -173,32 +153,22 @@ impl Identity {
         &self.public
     }
 
-    /// Hybrid signature over `msg` for `purpose`. ML-DSA uses hedged (randomized) signing.
+    /// Composite signature over `msg` for `purpose`. ML-DSA signs hedged (randomized).
     ///
     /// # Panics
-    /// Never in practice: ML-DSA only fails for contexts over 255 bytes.
+    /// Never in practice: pqbox only fails for contexts it never uses.
     pub fn sign<R: Rng + ?Sized>(&self, purpose: &[u8], msg: &[u8], rng: &mut R) -> Vec<u8> {
-        let m = signed_message(&self.public.id_hash, purpose, msg);
-        let mut sig = Vec::with_capacity(SIG_LEN);
-        sig.extend_from_slice(&ed25519_dalek::Signer::sign(&self.ed, &m).to_bytes());
-        let ml = self
-            .mldsa
-            .expanded_key()
-            .sign_randomized(&m, MLDSA_CONTEXT, rng)
-            .expect("short context, infallible RNG");
-        sig.extend_from_slice(&ml.encode());
-        sig
+        self.key
+            .sign(&signed_message(&self.public.id_hash, purpose, msg), rng)
+            .expect("pqbox-max signing")
+            .to_bytes()
     }
 
     /// The signed prekey for a given week (`utc_day / 7`). Derived from the seed, so any epoch can
     /// be recomputed when a contact uses a slightly stale bundle.
     #[must_use]
     pub fn spk(&self, epoch: u32) -> KemSecret {
-        KemSecret::from_seed(expand32(
-            &self.seed,
-            b"hush/v1/identity/xwing-spk",
-            &[&epoch.to_be_bytes()],
-        ))
+        KemSecret::from_seed(expand32(&self.seed, b"hush/v1/identity/spk", &[&epoch.to_be_bytes()]))
     }
 
     /// The prekey epoch for a given day.
@@ -226,18 +196,23 @@ mod tests {
             Err(Error::BadSignature)
         );
         assert_eq!(bob.public().verify(b"card", b"hello", &sig), Err(Error::BadSignature));
-
-        // Each half alone is not enough.
-        let mut only_ed = sig.clone();
-        only_ed[ED_SIG_LEN + 10] ^= 1;
         assert_eq!(
-            alice.public().verify(b"card", b"hello", &only_ed),
+            alice.public().verify(b"card", b"hello", &sig[1..]),
+            Err(Error::Malformed)
+        );
+
+        // Each component alone is not enough: break the ML-DSA half, then the ECDSA half.
+        let mut only_ecdsa = sig.clone();
+        only_ecdsa[HEADER_LEN + 10] ^= 1;
+        assert_eq!(
+            alice.public().verify(b"card", b"hello", &only_ecdsa),
             Err(Error::BadSignature)
         );
-        let mut only_ml = sig;
-        only_ml[3] ^= 1;
+        let mut only_mldsa = sig;
+        let last = only_mldsa.len() - 1;
+        only_mldsa[last] ^= 1;
         assert_eq!(
-            alice.public().verify(b"card", b"hello", &only_ml),
+            alice.public().verify(b"card", b"hello", &only_mldsa),
             Err(Error::BadSignature)
         );
     }
@@ -247,10 +222,29 @@ mod tests {
         let a = Identity::from_seed([42u8; 32]);
         let b = Identity::from_seed([42u8; 32]);
         assert_eq!(a.public(), b.public());
-        assert_eq!(a.public().mldsa_pk().len(), MLDSA_PK_LEN);
+        assert_eq!(a.public().key().len(), PK_LEN);
+        assert_ne!(Identity::from_seed([43u8; 32]).public(), a.public());
         assert_eq!(a.spk(3).public(), b.spk(3).public());
         assert_ne!(a.spk(3).public(), a.spk(4).public());
-        let p = PublicIdentity::from_keys(a.public().ed_pk(), a.public().mldsa_pk()).unwrap();
+        let p = PublicIdentity::from_key(a.public().key()).unwrap();
         assert_eq!(&p, a.public());
+        assert_eq!(p.id_hash(), &id_hash(a.public().key()));
+    }
+
+    #[test]
+    fn lengths_match_pqbox() {
+        assert_eq!(PK_LEN, HEADER_LEN + pqbox::sign::public_key_len(SUITE));
+        assert_eq!(SIG_LEN, HEADER_LEN + pqbox::sign::signature_len(SUITE));
+        assert_eq!(RAW_SK_LEN, pqbox::sign::secret_key_len(SUITE));
+    }
+
+    #[test]
+    fn other_suites_are_refused() {
+        let mut rng = crate::test_rng::rng();
+        let xwing = SecretKey::generate(pqbox::Suite::XWing, &mut rng).unwrap();
+        assert_eq!(
+            PublicIdentity::from_key(&xwing.public_key().to_bytes()).unwrap_err(),
+            Error::Malformed
+        );
     }
 }

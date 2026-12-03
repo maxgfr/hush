@@ -871,10 +871,33 @@ pub fn drop_valid_path(path: &str) -> bool {
     drop::valid_path(path)
 }
 
-/// SHA-256, for blob addresses.
+/// SHA-256 (pqbox), for blob addresses.
 #[wasm_bindgen]
 pub fn sha256(data: &[u8]) -> Vec<u8> {
     hush_core::kdf::sha256(&[data]).to_vec()
+}
+
+/// Streaming SHA-256 (pqbox), for files: their hashes in file offers and drop manifests.
+#[wasm_bindgen(js_name = Sha256)]
+#[derive(Default)]
+pub struct Sha256Stream(hush_core::kdf::Sha256);
+
+#[wasm_bindgen(js_class = Sha256)]
+impl Sha256Stream {
+    #[wasm_bindgen(constructor)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    /// The digest (32 bytes). The hasher is consumed.
+    pub fn digest(self) -> Vec<u8> {
+        self.0.finalize().to_vec()
+    }
 }
 
 /// Seals one drop. Recipients are added, then segments sealed (twice: once to learn their
