@@ -6,14 +6,14 @@ struct HushStateTests {
     var s = HushState()
 
     init() {
-        s.apply(.chatOpened(chat: 1, kind: .link(group: false, creator: true), url: "https://x/#2.d.k", expiresMs: 99))
+        s.apply(.chatOpened(chat: 1, kind: .link(group: false, creator: true), url: "https://x/#3.d.k", expiresMs: 99))
     }
 
     @Test func aLinkOpensWaitingThenAPeerJoins() {
         var s = s
         let c = s.chats[1]!
         #expect(c.creator && !c.group && c.status == .waiting && !c.isOpen)
-        #expect(c.url == "https://x/#2.d.k" && c.expiresMs == 99)
+        #expect(c.url == "https://x/#3.d.k" && c.expiresMs == 99)
         s.apply(.chatStatus(chat: 1, status: .open))
         s.apply(.peerJoined(chat: 1, peer: "p", name: "Bob", sas: Data([1, 2, 3, 4, 5]), verified: false))
         s.apply(.peerPath(chat: 1, peer: "p", path: .wifi))

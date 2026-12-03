@@ -547,6 +547,17 @@ fieldset.field input + input {
   max-width: 100%;
   height: auto;
 }
+figure.qr-wrap {
+  margin: 0;
+  align-self: center;
+}
+.qr-wrap figcaption {
+  line-height: 1.4;
+  margin-top: 6px;
+  text-align: center;
+  font-size: 0.85rem;
+  color: #333;
+}
 .link-text {
   display: block;
   max-width: 100%;

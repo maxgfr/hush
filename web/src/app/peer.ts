@@ -97,8 +97,14 @@ export class PeerConn {
   private setState(s: PeerState): void {
     if (this.state.value === s) return;
     this.state.value = s;
-    if (s === "direct" || s === "relay")
-      for (const q of this.queued.splice(0)) void this.sendFrame(q.lane, q.frame);
+    if (s === "direct" || s === "relay") {
+      const held = this.queued.splice(0);
+      for (const q of held) void this.sendFrame(q.lane, q.frame);
+      // The other side can see the direct link open a moment after us, and lose what arrives
+      // before: what was held also goes through the relays (the session drops the duplicate).
+      if (s === "direct")
+        for (const q of held) this.rendezvous.send(this.signal, Kind.SESSION, q.frame);
+    }
     this.handlers.onState?.(this);
   }
 

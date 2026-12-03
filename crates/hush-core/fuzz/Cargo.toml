@@ -12,7 +12,7 @@ libfuzzer-sys = "0.4"
 hush-core = { path = ".." }
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 rand_core = "=0.10.1"
-zeroize = "=1.9.1"
+zeroize = "=1.9.2"
 
 # Not part of the main workspace: built with `cargo +nightly fuzz run <target>` from here.
 [workspace]

@@ -5,7 +5,7 @@
 //!   session's contact secret;
 //! - **reconnecting**: each contact has a rendezvous derived from that secret. Whoever comes
 //!   online posts HERE; the side with the smaller identifier hash starts the contact handshake
-//!   (`KKpsk0 + X-Wing`), so the two never race. Nearby, the same happens over Bluetooth or
+//!   (`KKpsk0 + pqbox-max`), so the two never race. Nearby, the same happens over Bluetooth or
 //!   Wi-Fi;
 //! - **identifiers**: when reachable, we answer lookups of our identifier with our bundle, and
 //!   show incoming requests (each carrying a proof of work) until the user accepts or declines.
@@ -24,7 +24,6 @@ use hush_core::identity::Identity;
 use hush_core::lookup::LookupKeys;
 use hush_core::{id, pow};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use crate::api::{ChatId, ChatKind, ChatStatus, ContactInfo, EndReason, Event, LookupState, Notice, RequestInfo};
@@ -1371,7 +1370,7 @@ impl Engine {
         let nonce = u64::from_be_bytes(env.body[32..40].try_into().expect("8 bytes"));
         let c1 = &env.body[40..];
         // Before any costly check: a request read once is never read again.
-        let seen: [u8; 32] = Sha256::digest(c1).into();
+        let seen: [u8; 32] = hush_core::kdf::sha256(&[c1]);
         if self.contacts.requested.contains_key(&seen) {
             return;
         }

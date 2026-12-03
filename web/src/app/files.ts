@@ -3,9 +3,8 @@
  * the receiver asks, chunks stream in order over the ordered DataChannel and
  * the result is checked against the announced hash before it is shown.
  */
-import { sha256 } from "@noble/hashes/sha2.js";
 import { type Signal, signal } from "@preact/signals";
-import { Lane } from "../core/wasm";
+import { Lane, sha256Stream } from "../core/wasm";
 import { toHex } from "../lib/bytes";
 import type { PeerConn } from "./peer";
 import { CHUNK_SIZE, encodeChunk, encodeJson } from "./protocol";
@@ -38,7 +37,7 @@ export interface FileItem {
 export const AUTO_DOWNLOAD = 8 * 1024 * 1024;
 
 export async function hashFile(file: Blob): Promise<string> {
-  const h = sha256.create();
+  const h = sha256Stream();
   const reader = file.stream().getReader();
   for (;;) {
     const { done, value } = await reader.read();
@@ -89,7 +88,7 @@ export const PREVIEWABLE = /^image\/(png|jpeg|gif|webp|avif)$/;
 /** Collects the chunks of a download and verifies the result. */
 export class Download {
   private readonly parts: Uint8Array[] = [];
-  private readonly hash = sha256.create();
+  private readonly hash = sha256Stream();
   private received = 0;
   private next = 0;
 

@@ -1,4 +1,4 @@
-//! Invitation links: `https://…/hush/#2.<mode>.<secret>.<expiry>[.h<header>.s<servers>][.p]`.
+//! Invitation links: `https://…/hush/#3.<mode>.<secret>.<expiry>[.h<header>.s<servers>][.p]`.
 //!
 //! The 32-byte secret only ever lives in the URL fragment, which browsers never send to the web
 //! server. Every key of the session's bootstrap is derived from it:
@@ -12,15 +12,15 @@
 //! psk      = Expand(Extract(root, Argon2id(NFKC(pass), H("hush/v1/link/pass" || L)[..16])), "hush/v1/link/psk")
 //! ```
 //!
-//! Version 2 changed the link handshake (see `handshake`); version 1 links are refused with
-//! [`Error::Outdated`] so an old link fails clearly instead of as a wrong passphrase.
+//! Version 3 moved every primitive to pqbox (`pqbox-max`); links of versions 1 and 2 are refused
+//! with [`Error::Outdated`] so an old link fails clearly instead of as a wrong passphrase.
 //!
 //! The topic never depends on the passphrase, so a wrong passphrase fails the handshake loudly
 //! instead of silently waiting on another topic.
 //!
 //! A drop link (mode `d`) also says where its sealed copy is stored: the SHA-256 of the header blob
 //! (`h`) and the servers holding it (`s`, hosts joined by `~`). A drop sealed to an identity has no
-//! secret at all: `#2.r.<header>.<servers>` only helps whoever holds the recipient's keys.
+//! secret at all: `#3.r.<header>.<servers>` only helps whoever holds the recipient's keys.
 //! ```text
 //! drop_root = Extract("hush/v2/drop/link", L)                           or, with a passphrase:
 //! drop_root = Extract(Extract("hush/v2/drop/link", L), Argon2id(NFKC(pass), H("hush/v1/link/pass" || L)[..16]))
@@ -65,7 +65,7 @@ impl Mode {
 }
 
 /// The link format, first field of the fragment.
-pub const LINK_VERSION: &str = "2";
+pub const LINK_VERSION: &str = "3";
 
 /// Argon2id costs for link passphrases: 64 MiB, 3 passes, 1 lane.
 pub const LINK_PASS_PARAMS: KdfParams = KdfParams {
@@ -134,7 +134,7 @@ impl Link {
     /// Parses the fragment (with or without the leading `#`, or a full URL).
     ///
     /// # Errors
-    /// [`Error::Malformed`] when it is not a hush link, [`Error::Outdated`] for a version 1 link.
+    /// [`Error::Malformed`] when it is not a hush link, [`Error::Outdated`] for a version 1 or 2 link.
     pub fn parse(input: &str) -> Result<Self> {
         let input = input.trim();
         let fragment = match input.rfind('#') {
@@ -151,7 +151,7 @@ impl Link {
         };
         match version {
             LINK_VERSION => {}
-            "1" => return Err(Error::Outdated),
+            "1" | "2" => return Err(Error::Outdated),
             _ => return Err(Error::Malformed),
         }
         let mode = Mode::from_code(mode)?;
@@ -391,7 +391,7 @@ mod tests {
         let mut rng = crate::test_rng::rng();
         let link = Link::generate(Mode::Direct, 1_700_000_000_000, 60, false, &mut rng);
         let url = link.url("https://maxgfr.github.io/hush/");
-        assert!(url.starts_with("https://maxgfr.github.io/hush/#2.s."));
+        assert!(url.starts_with("https://maxgfr.github.io/hush/#3.s."));
         let parsed = Link::parse(&url).unwrap();
         assert_eq!(parsed.fragment(), link.fragment());
         assert_eq!(parsed.expires_min, 1_700_000_000_000 / 60_000 + 60);
@@ -409,16 +409,20 @@ mod tests {
         for bad in [
             "",
             "#",
-            "#2.s.AAAA.1",
-            "2.x.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1",
-            "2.s.short.1",
-            "2.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1.q",
-            "2.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.01",
+            "#3.s.AAAA.1",
+            "3.x.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1",
+            "3.s.short.1",
+            "3.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1.q",
+            "3.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.01",
         ] {
             assert!(Link::parse(bad).is_err(), "{bad}");
         }
         assert_eq!(
             Link::parse("https://maxgfr.github.io/hush/#1.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1").err(),
+            Some(Error::Outdated)
+        );
+        assert_eq!(
+            Link::parse("https://maxgfr.github.io/hush/#2.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1").err(),
             Some(Error::Outdated)
         );
     }
@@ -427,7 +431,7 @@ mod tests {
     fn drop_links() {
         let mut rng = crate::test_rng::rng();
         let mut link = Link::generate(Mode::Drop, 0, 60, true, &mut rng);
-        assert!(link.fragment().starts_with("2.d."));
+        assert!(link.fragment().starts_with("3.d."));
         assert_eq!(Link::parse(&link.fragment()).unwrap().locator, None);
         let locator = Locator::new([9; 32], vec!["nostr.download".into(), "127.0.0.1:8080".into()]).unwrap();
         link.locator = Some(locator.clone());

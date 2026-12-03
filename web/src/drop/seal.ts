@@ -6,9 +6,8 @@
  * before it leaves. Receiving fetches, authenticates and hands the stream to a
  * sink file by file, each file's SHA-256 checked too.
  */
-import { sha256 } from "@noble/hashes/sha2.js";
 import type { DropOpener, DropSealer, Identity } from "../core/wasm";
-import { hush, normalizePassphrase } from "../core/wasm";
+import { hush, normalizePassphrase, sha256Stream } from "../core/wasm";
 import { equalBytes } from "../lib/bytes";
 import { COPIES, del, get, newDeleteKey, put, putAny } from "./blossom";
 
@@ -53,7 +52,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 class StreamReader {
   private idx = 0;
   private off = 0;
-  private hasher = sha256.create();
+  private hasher = sha256Stream();
   readonly hashes: Uint8Array[] = [];
 
   constructor(private readonly entries: DropEntry[]) {}
@@ -81,7 +80,7 @@ class StreamReader {
 
   private next(): void {
     this.hashes.push(this.hasher.digest());
-    this.hasher = sha256.create();
+    this.hasher = sha256Stream();
     this.idx++;
     this.off = 0;
   }
@@ -241,7 +240,7 @@ export const readManifest = (o: DropOpener): DropManifest => o.manifest() as Dro
 export class Splitter {
   private idx = -1;
   private left = 0;
-  private hasher = sha256.create();
+  private hasher = sha256Stream();
 
   constructor(
     private readonly files: DropFileInfo[],
@@ -255,7 +254,7 @@ export class Splitter {
       if (!f) throw new Error("more data than the manifest says");
       await this.sink.begin(this.idx, f);
       this.left = f.size;
-      this.hasher = sha256.create();
+      this.hasher = sha256Stream();
       if (f.size > 0) return;
       await this.close();
     }
@@ -291,7 +290,7 @@ export class Splitter {
       this.idx++;
       if (f) {
         await this.sink.begin(this.idx, f);
-        this.hasher = sha256.create();
+        this.hasher = sha256Stream();
         await this.close();
       }
     }

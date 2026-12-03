@@ -4,49 +4,55 @@ hush is built for one thing: two (or a few) people exchanging messages and files
 
 Report vulnerabilities privately through [GitHub security advisories](https://github.com/maxgfr/hush/security/advisories/new).
 
+## Cryptography
+
+Every primitive comes from [pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`: hybrid ML-KEM-1024 + ECDH P-384 key exchange and sealed boxes, composite ML-DSA-87 + ECDSA P-384 signatures, XChaCha20-Poly1305, HKDF-SHA-256, HMAC-SHA-256 and SHA-256. Passphrases go through Argon2id. A hybrid holds as long as either half holds: the post-quantum half against a quantum computer, P-384 if a flaw is found in the lattice schemes. There is one suite, nothing is negotiated, and pqbox refuses keys and ciphertexts of any other suite.
+
+What is **not** post-quantum, and not relied on: WebRTC's DTLS, TLS to relays and blob servers, and the BIP-340 Schnorr signatures over secp256k1 that Nostr and Blossom require (made with throwaway keys, on envelopes and blobs that are already encrypted). The web app also keeps the TURN password under a non-extractable WebCrypto AES-GCM key (see Limits): a store for a credential, not part of the end-to-end encryption.
+
 ## Keys
 
 | Key | Where it comes from | Where it lives | Lifetime |
 |---|---|---|---|
 | Link secret (256 bits) | Random, in the link's `#fragment` | The link, until it expires | 10 min – 7 days |
 | Link passphrase (optional) | You, through another channel | Mixed into the handshake key with Argon2id (64 MiB, 3 passes) | |
-| Handshake keys | Fresh X-Wing (X25519 + ML-KEM-768) keys | Memory | One handshake |
+| Handshake keys | Fresh hybrid ML-KEM-1024 + ECDH P-384 keys (pqbox-max) | Memory | One handshake |
 | Session root and chains | The handshake | Memory | Rekeyed every 5 min or 1000 messages; erased on "End" |
-| Identity seed (optional) | Random, on your device | The encrypted vault | Until you delete it |
+| Identity seed (optional) | Random, on your device; the ML-DSA-87 + ECDSA P-384 signing key and the weekly ML-KEM-1024 + P-384 prekeys derive from it | The encrypted vault | Until you delete it |
 | Vault key | Random, wrapped by Argon2id(passphrase) | IndexedDB (web) | Until you erase the vault |
 
 ## Layers
 
 1. **The link.** It is a 256-bit secret in the URL fragment, which browsers never send to the web server. Every bootstrap key derives from it: the rendezvous topic (rotating daily), the envelope key and the handshake pre-shared key. With a passphrase, the handshake key also needs the passphrase. The topic does not, so a wrong passphrase fails visibly.
 2. **Signaling envelopes.** Messages to the relays are sealed with XChaCha20-Poly1305 under the link key and bound to the topic. Sender, recipient, type, time and length (padded) are all inside, and stale or replayed envelopes are dropped.
-3. **The handshake** (`NNpsk0 + X-Wing`, three messages).
+3. **The handshake** (`NNpsk0 + pqbox-max`, three messages).
    - The joiner's first message proves it holds the link (and passphrase).
-   - The creator encapsulates to the joiner's fresh X-Wing key.
+   - The creator encapsulates to the joiner's fresh ML-KEM-1024 + P-384 key.
    - The WebRTC offer and answer (which carry IP addresses) only travel in messages 2 and 3, encrypted under the post-quantum handshake key.
    - Each side commits to a random nonce before seeing the other's, and the code only covers what was fixed before either nonce was revealed. An attacker in the middle therefore cannot grind the 5-emoji code (30 bits): it gets one try.
    - Every first message gets its own key (Noise's `psk` rule), even when many people open the same link.
 4. **The session.**
    - **Per message:** each direction and lane has a KDF chain. Every message key is used once and forgotten, which gives forward secrecy.
-   - **Every 5 minutes or 1000 messages:** a fresh X-Wing exchange moves the session to a new root and erases the old one. This is post-compromise security against quantum adversaries too.
+   - **Every 5 minutes or 1000 messages:** a fresh ML-KEM-1024 + P-384 exchange moves the session to a new root and erases the old one. This is post-compromise security against quantum adversaries too.
    - **Every frame:** padded with Padmé (at least 256 bytes). Replays, reflections, cross-lane moves and forgeries are rejected without disturbing the state.
 5. **Transport.** WebRTC DTLS wraps the session frames as a second layer. hush does not rely on it: the same frames are relayed through Nostr when no direct path exists, and will travel over Bluetooth or Wi-Fi in the mobile apps.
 6. **At rest (opt-in).** Records in the vault are sealed with XChaCha20-Poly1305 under a key wrapped by Argon2id(passphrase), and their storage keys are HMACs so contact identifiers do not show. Backups use the same construction. Nothing is written to disk unless you create a vault.
 
 ## Identity without sign-up
 
-An identifier is `hush1` + bech32m(SHA-256(Ed25519 public key ‖ ML-DSA-65 public key)).
+An identifier is `hush1` + bech32m(SHA-256(the pqbox ML-DSA-87 + ECDSA P-384 public key)).
 - Whoever presents keys that hash to it is its owner: impersonating one needs a SHA-256 second preimage.
-- Signatures are hybrid and conjunctive: Ed25519 **and** ML-DSA-65 must both verify, over a message that includes the identifier.
+- Signatures are composite: ML-DSA-87 **and** ECDSA P-384 must both verify, over a message that includes the identifier.
 - A contact card signs the session's transcript hash, so it cannot be replayed into another conversation.
 
 ## Files
 
 | How a file travels | Encryption | Same as a message? |
 |---|---|---|
-| In a conversation, peer to peer | The session itself: X-Wing handshake, a key per frame, a post-quantum rekey every 5 minutes | Identical: same keys, same forward secrecy |
-| In a conversation, through a sealed copy (no direct path) | ChaCha20-Poly1305 under a random 256-bit file key; the key only travels inside the session | The key has the session's protection; the stored blobs are only as long-lived as the conversation (deleted when it ends) |
+| In a conversation, peer to peer | The session itself: ML-KEM-1024 + P-384 handshake, a key per frame, a post-quantum rekey every 5 minutes | Identical: same keys, same forward secrecy |
+| In a conversation, through a sealed copy (no direct path) | XChaCha20-Poly1305 under a random 256-bit file key; the key only travels inside the session | The key has the session's protection; the stored blobs are only as long-lived as the conversation (deleted when it ends) |
 | A drop link | The same AEAD under a random 256-bit file key, wrapped by a key derived from the link's 256-bit secret (and Argon2id of the passphrase) | Same ciphers and strength (256-bit keys, safe against quantum computers), but **no forward secrecy**: whoever later holds the link (and its passphrase) and a copy of the blobs can open them |
-| A drop sealed to people | The file key wrapped by X-Wing to each recipient's prekey, signed with Ed25519 and ML-DSA-65 | Post-quantum like a contact handshake, and like its first message without forward secrecy: the prekeys derive from the identity seed |
+| A drop sealed to people | The file key in a pqbox sealed box (ML-KEM-1024 + P-384) to each recipient's prekey, signed with ML-DSA-87 and ECDSA P-384 | Post-quantum like a contact handshake, and like its first message without forward secrecy: the prekeys derive from the identity seed |
 
 Everything stored is ciphertext: file names, types, sizes and hashes are inside the encrypted manifest, every segment is a 4 MiB blob indistinguishable from random bytes (`drop::tests::nothing_in_clear`), and each drop has fresh keys. What a stored drop cannot have is forward secrecy, since nobody is online to agree on a fresh key: keep drop links short-lived and one-time, add a passphrase given another way, or send peer to peer only when that matters.
 
@@ -68,7 +74,7 @@ Compare the 5 emojis with the other person, by voice or in person:
 - If they match, the session is end-to-end between you two.
 - If they differ, someone is in the middle (it must hold the link). Press "They differ": the session ends.
 
-Saved contacts were verified when they were saved, and reconnect with a mutually authenticated handshake (`KKpsk0 + X-Wing`) that needs both identities' keys and the contact secret.
+Saved contacts were verified when they were saved, and reconnect with a mutually authenticated handshake (`KKpsk0 + pqbox-max`) that needs both identities' keys and the contact secret.
 
 ## Limits (read these)
 
@@ -106,7 +112,7 @@ Saved contacts were verified when they were saved, and reconnect with a mutually
   - People who connected by identifier are authenticated by that identifier, not by emojis.
 - **Requests by identifier** carry no proof of who sent the envelope. Someone watching the relays who wins a race can make one request or lookup fail (never read or complete it), and a flood of lookups slows answers down.
 - **Memory on phones and in the CLI.** The Rust engine does not wipe every secret from memory after use (decrypted vault records, contact secrets, passphrases). Lock the vault and quit the app when that matters.
-- **The libraries.** The `ml-kem`, `ml-dsa` and `x-wing` crates are pure Rust (RustCrypto) and have not been independently audited. The versions used include every published fix. Constant-time behavior is not guaranteed under a JavaScript engine's JIT.
+- **The libraries.** pqbox and the crates it builds on (`ml-kem`, `ml-dsa`, `p384` from RustCrypto) have not been independently audited, and pqbox's ML-KEM-1024 + P-384 combiner is its own, modeled on X-Wing but not standardized (see pqbox's threat model). Constant-time behavior is not guaranteed under a JavaScript engine's JIT or WebAssembly engine.
 - **This code has been reviewed by its authors, not independently.** See [docs/AUDIT.md](docs/AUDIT.md) for what was checked, against which literature, and what was fixed.
 
 ## Phones

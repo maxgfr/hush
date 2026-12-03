@@ -26,7 +26,7 @@ class ReducerTest {
     private fun fold(vararg events: AppEvent, at: Long = now): UiState =
         events.fold(UiState()) { s, e -> Reducer.reduce(s, e, at) }
 
-    private val opened = AppEvent.ChatOpened(1u, ChatType.Link(group = false, creator = true), "https://x/#2.s.a.b", 5_000_000u)
+    private val opened = AppEvent.ChatOpened(1u, ChatType.Link(group = false, creator = true), "https://x/#3.s.a.b", 5_000_000u)
     private val joined = AppEvent.PeerJoined(1u, "p1", "Bob", byteArrayOf(0, 1, 63, 64, -1), false)
 
     @Test

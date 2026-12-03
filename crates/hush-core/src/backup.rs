@@ -1,7 +1,8 @@
 //! Encrypted backup files, readable by the web app and the CLI alike.
 //!
 //! ```text
-//! file = "HUSHBK" || v || m_kib || t || p || salt(16) || nonce(24) || XChaCha(Argon2id(pass), aad = header, padded snapshot)
+//! file = "HUSHBK" || v || m_kib || t || p || salt(16) || XAEAD(Argon2id(pass), aad = header, padded snapshot)
+//! XAEAD = pqbox XChaCha20-Poly1305 (pqbox header, random nonce, tag)
 //! ```
 //! The costs travel in the header so a stronger device can choose stronger ones. The snapshot is
 //! opaque to the core (the apps use JSON, see `PROTOCOL.md`).

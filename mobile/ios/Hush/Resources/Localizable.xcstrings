@@ -1214,13 +1214,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No sign-up: this identifier is computed on your device from your public keys (Ed25519 + ML-DSA-65). Nobody can impersonate it."
+            "value": "No sign-up: this identifier is computed on your device from your public keys (ML-DSA-87 + ECDSA P-384). Nobody can impersonate it."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pas d'inscription : cet identifiant est calculé sur votre appareil à partir de vos clés publiques (Ed25519 + ML-DSA-65). Personne ne peut l'usurper."
+            "value": "Pas d'inscription : cet identifiant est calculé sur votre appareil à partir de vos clés publiques (ML-DSA-87 + ECDSA P-384). Personne ne peut l'usurper."
           }
         }
       }
@@ -1741,13 +1741,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted session established (X25519 + ML-KEM-768)."
+            "value": "Encrypted session established (ML-KEM-1024 + P-384)."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Session chiffrée établie (X25519 + ML-KEM-768)."
+            "value": "Session chiffrée établie (ML-KEM-1024 + P-384)."
           }
         }
       }

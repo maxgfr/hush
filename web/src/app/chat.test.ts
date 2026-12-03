@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { signal } from "@preact/signals";
-import { Lane } from "../core/wasm";
+import { Lane, loadCore } from "../core/wasm";
 import type { Rendezvous } from "../net/rendezvous";
 import { Chat, type ChatHooks, MAX_ITEMS } from "./chat";
 import type { PeerConn } from "./peer";
 import { CHUNK_SIZE, newId } from "./protocol";
+
+// File hashes run in the WebAssembly core, whichever test file loads first.
+beforeAll(async () => {
+  await loadCore();
+});
 
 class TestChat extends Chat {
   readonly group = true;

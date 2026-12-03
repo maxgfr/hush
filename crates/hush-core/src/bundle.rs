@@ -1,16 +1,16 @@
 //! Signed key bundles and contact cards.
 //!
 //! ```text
-//! bundle = v(1) || ed_pk(32) || mldsa_pk(1952) || spk_epoch(u32) || spk(1216)
+//! bundle = v(1) || pk(2695) || spk_epoch(u32) || spk(1671)
 //!          || created_ms(u64) || expires_ms(u64) || name_len(1) || name(≤ 64 bytes UTF-8)
-//!          || hybrid_sig("bundle", everything before)
-//! card   = bundle_len(u16) || bundle || hybrid_sig("card", session_hash || SHA-256(bundle))
+//!          || sig("bundle", everything before)
+//! card   = bundle_len(u16) || bundle || sig("card", session_hash || SHA-256(bundle))
 //! ```
 //! A bundle proves "the owner of identifier X currently uses prekey P". A card additionally proves
 //! that owner is the peer of *this* session (it signs the session's transcript hash), so a card
 //! cannot be replayed into another conversation.
 
-use crate::identity::{ED_PK_LEN, Identity, MLDSA_PK_LEN, PublicIdentity, SIG_LEN};
+use crate::identity::{Identity, PK_LEN, PublicIdentity, SIG_LEN};
 use crate::kdf::sha256;
 use crate::kem::EK_LEN;
 use crate::{Error, Result, Rng, VERSION};
@@ -20,7 +20,11 @@ pub const MAX_NAME: usize = 64;
 /// Bundles are valid for two prekey periods.
 pub const BUNDLE_TTL_MS: u64 = 14 * 86_400_000;
 
-const FIXED_LEN: usize = 1 + ED_PK_LEN + MLDSA_PK_LEN + 4 + EK_LEN + 8 + 8 + 1;
+const FIXED_LEN: usize = 1 + PK_LEN + 4 + EK_LEN + 8 + 8 + 1;
+/// Longest bundle, in bytes (9,181).
+pub const MAX_BUNDLE: usize = FIXED_LEN + MAX_NAME + SIG_LEN;
+/// Longest contact card, in bytes (13,912; 18,550 characters of base64url).
+pub const MAX_CARD: usize = 2 + MAX_BUNDLE + SIG_LEN;
 
 /// A verified bundle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,8 +72,7 @@ impl Bundle {
         let name = clamp_name(name);
         let mut b = Vec::with_capacity(FIXED_LEN + name.len() + SIG_LEN);
         b.push(VERSION);
-        b.extend_from_slice(me.public().ed_pk());
-        b.extend_from_slice(me.public().mldsa_pk());
+        b.extend_from_slice(me.public().key());
         b.extend_from_slice(&epoch.to_be_bytes());
         b.extend_from_slice(&spk);
         b.extend_from_slice(&now_ms.to_be_bytes());
@@ -112,8 +115,7 @@ impl Bundle {
             at += n;
             Ok(s)
         };
-        let ed_pk = take(ED_PK_LEN)?;
-        let mldsa_pk = take(MLDSA_PK_LEN)?;
+        let pk = take(PK_LEN)?;
         let spk_epoch = u32::from_be_bytes(take(4)?.try_into().map_err(|_| Error::Malformed)?);
         let spk = take(EK_LEN)?.to_vec();
         let created_ms = u64::from_be_bytes(take(8)?.try_into().map_err(|_| Error::Malformed)?);
@@ -129,7 +131,7 @@ impl Bundle {
             return Err(Error::Malformed);
         }
         let sig = &b[signed_len..];
-        let identity = PublicIdentity::from_keys(ed_pk, mldsa_pk)?;
+        let identity = PublicIdentity::from_key(pk)?;
         identity.verify(b"bundle", &b[..signed_len], sig)?;
         Ok(Self {
             identity,
@@ -204,6 +206,10 @@ mod tests {
         assert!(Bundle::parse(&t, now).is_err());
         let long = Bundle::create(&me, &"é".repeat(40), now, &mut rng);
         assert!(long.name.len() <= MAX_NAME);
+        let longest = Bundle::create(&me, &"a".repeat(100), now, &mut rng);
+        assert_eq!(longest.bytes.len(), MAX_BUNDLE);
+        assert_eq!(card(&me, &"a".repeat(100), &[0; 32], now, &mut rng).len(), MAX_CARD);
+        assert_eq!((MAX_BUNDLE, MAX_CARD), (9181, 13_912));
     }
 
     #[test]

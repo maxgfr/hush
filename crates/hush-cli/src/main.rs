@@ -281,7 +281,15 @@ impl NetArgs {
 }
 
 pub(crate) fn print_qr(text: &str) {
-    if let Ok(code) = qrcode::QrCode::new(text.as_bytes()) {
+    let parts = qr_parts(text);
+    let n = parts.len();
+    for (i, part) in parts.iter().enumerate() {
+        let Ok(code) = qrcode::QrCode::new(part.as_bytes()) else {
+            continue;
+        };
+        if n > 1 {
+            eprintln!("part {} of {n}:", i + 1);
+        }
         let s = code
             .render::<qrcode::render::unicode::Dense1x2>()
             .dark_color(qrcode::render::unicode::Dense1x2::Light)
@@ -290,6 +298,27 @@ pub(crate) fn print_qr(text: &str) {
             .build();
         eprintln!("{s}");
     }
+}
+
+/// Longest text shown as one QR code; the web app's `splitManual` uses the same.
+const QR_PART_MAX: usize = 1400;
+
+/// A post-quantum handshake code is too long for one QR code: beyond
+/// [`QR_PART_MAX`] it becomes `hushpart:<tag>:<i>/<n>:<chunk>` parts, which the
+/// web app's scanner joins back (the tag, the code's last characters, keeps
+/// parts of different codes apart). Codes are ASCII, so byte slicing is safe.
+fn qr_parts(text: &str) -> Vec<String> {
+    if text.len() <= QR_PART_MAX || !text.is_ascii() {
+        return vec![text.to_string()];
+    }
+    let size = text.len().div_ceil(text.len().div_ceil(QR_PART_MAX));
+    let n = text.len().div_ceil(size);
+    let tag = &text[text.len().saturating_sub(6)..];
+    text.as_bytes()
+        .chunks(size)
+        .enumerate()
+        .map(|(i, c)| format!("hushpart:{tag}:{}/{n}:{}", i + 1, String::from_utf8_lossy(c)))
+        .collect()
 }
 
 pub(crate) fn human(n: u64) -> String {
@@ -375,7 +404,7 @@ async fn drive(
                     }
                     Event::PeerJoined { peer, name, sas, .. } => {
                         names.insert(peer.clone(), name.clone());
-                        eprintln!("\n✓ encrypted session with {} (X25519 + ML-KEM-768)", who(&name, &short(&peer)));
+                        eprintln!("\n✓ encrypted session with {} (ML-KEM-1024 + P-384)", who(&name, &short(&peer)));
                         if !sas.is_empty() {
                             let (render, spoken) = (hush_core::sas::render(&sas), hush_core::sas::names(&sas));
                             eprintln!("  compare these emojis with them: {render}  ({spoken})");
@@ -721,4 +750,29 @@ async fn main() -> Result<()> {
     }
     // Exit now: a pending read on stdin would otherwise keep the runtime alive.
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_codes_split_into_parts_that_join_back() {
+        assert_eq!(qr_parts("hushcode:short"), vec!["hushcode:short"]);
+        let code = format!("hushcode:{}tagEND", "aB-_".repeat(900));
+        let parts = qr_parts(&code);
+        assert_eq!(parts.len(), 3);
+        let mut joined = String::new();
+        for (i, p) in parts.iter().enumerate() {
+            assert!(p.len() < QR_PART_MAX + 32);
+            let rest = p
+                .strip_prefix(&format!("hushpart:tagEND:{}/3:", i + 1))
+                .unwrap_or_else(|| {
+                    panic!("bad part header: {}", &p[..30]);
+                });
+            joined.push_str(rest);
+            assert!(qrcode::QrCode::new(p.as_bytes()).is_ok());
+        }
+        assert_eq!(joined, code);
+    }
 }

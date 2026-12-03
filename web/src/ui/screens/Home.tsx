@@ -96,7 +96,7 @@ export function Home(): JSX.Element {
       <ul class="facts">
         <li>
           <Icon name="shield" size={18} />
-          <span>X25519 + ML-KEM-768 · Ed25519 + ML-DSA-65</span>
+          <span>ML-KEM-1024 + P-384 · ML-DSA-87 + P-384</span>
         </li>
         <li>
           <Icon name="globe" size={18} />

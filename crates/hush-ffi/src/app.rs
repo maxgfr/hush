@@ -116,7 +116,7 @@ pub fn link_info(input: String) -> Res<LinkInfo> {
     })
 }
 
-/// Whether this is a drop sealed to identities (`#2.r.…`): `receive_drop` opens it with ours.
+/// Whether this is a drop sealed to identities (`#3.r.…`): `receive_drop` opens it with ours.
 #[uniffi::export]
 pub fn is_sealed_drop(input: String) -> bool {
     hush_core::link::Locator::parse_sealed(&input).is_ok()

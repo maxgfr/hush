@@ -49,6 +49,11 @@ export function hush(): typeof core {
   return core;
 }
 
+/** Streaming SHA-256 (pqbox, in the core): file hashes in offers and drop manifests. */
+export function sha256Stream(): core.Sha256 {
+  return new core.Sha256();
+}
+
 /** Core error names, as thrown by every wasm call (`err.message`). */
 export type CoreError =
   | "Malformed"

@@ -1,0 +1,71 @@
+# Daily update checks for every ecosystem in the repository, each release left to settle for three
+# days first. pqbox, which provides every cryptographic primitive, comes in through cargo.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: fix(deps)
+    groups:
+      pqbox:
+        patterns: ["pqbox"]
+      rust:
+        patterns: ["*"]
+        exclude-patterns: ["pqbox"]
+        update-types: [minor, patch]
+
+  # The fuzz targets are a workspace of their own, with their own lock file.
+  - package-ecosystem: cargo
+    directory: /crates/hush-core/fuzz
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      fuzz:
+        patterns: ["*"]
+
+  - package-ecosystem: bun
+    directory: /web
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: fix(deps)
+      prefix-development: chore(deps)
+    groups:
+      web:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: gradle
+    directory: /mobile/android
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: fix(deps)
+    groups:
+      android:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      actions:
+        patterns: ["*"]

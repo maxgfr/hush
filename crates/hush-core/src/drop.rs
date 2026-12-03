@@ -4,14 +4,14 @@
 //!
 //! ```text
 //! header      = "HUSHDR" || v(1) || drop_id(16) || n(1) || stanza{n} || m_len(u32) || manifest_ct
-//! stanza      = 0x01 || XChaCha(Expand(drop_root, "hush/v2/drop/wrap-link" || drop_id), aad, K)
-//!             | 0x02 || epoch(u32) || ct(1120) || XChaCha(wrap_kem, aad, K)
-//! wrap_kem    = Expand(Extract("hush/v2/drop/kem", ss || ct || ek), "hush/v2/drop/wrap-kem" || drop_id)
+//! stanza      = 0x01 || XAEAD(Expand(drop_root, "hush/v2/drop/wrap-link" || drop_id), aad, K)
+//!             | 0x02 || epoch(u32) || SealedBox(spk(epoch), drop_id || K)
 //! aad         = "HUSHDR" || v || drop_id
-//! manifest_ct = XChaCha(Expand(K, "hush/v2/drop/manifest"), aad = header up to m_len, pad(manifest))
-//! segment_i   = ChaCha20-Poly1305(Expand(K, "hush/v2/drop/payload"), nonce(i, last), aad = drop_id, pt_i)
-//! nonce(i, l) = 0 0 0 l || u64 i                                             (STREAM, as in age)
+//! manifest_ct = XAEAD(Expand(K, "hush/v2/drop/manifest"), aad = header up to m_len, pad(manifest))
+//! segment_i   = XChaCha20-Poly1305(Expand(K, "hush/v2/drop/payload"), nonce(i, last), aad = drop_id, pt_i)
+//! nonce(i, l) = 0{15} l || u64 i                                             (STREAM, as in age)
 //! ```
+//! `XAEAD` is pqbox's XChaCha20-Poly1305 format and `SealedBox` a pqbox sealed box (`pqbox-max`).
 //!
 //! The files are one stream, cut into 4 MiB segments. Every segment but the last is full and the
 //! last is padded to 4 MiB (or, for a drop of a single segment, to its Padmé length), so the stored
@@ -31,18 +31,19 @@
 
 use zeroize::Zeroizing;
 
-use crate::aead::{TAG_LEN, XNONCE_LEN, open, seal, xopen, xseal};
-use crate::identity::{ED_PK_LEN, Identity, MLDSA_PK_LEN, PublicIdentity, SIG_LEN};
-use crate::kdf::{expand32, extract, sha256};
-use crate::kem::{CT_LEN, KemSecret, encapsulate};
+use crate::aead::{NONCE_LEN, TAG_LEN, XSEAL_OVERHEAD, open, seal, xopen, xseal};
+use crate::identity::{Identity, PK_LEN, PublicIdentity, SIG_LEN};
+use crate::kdf::{expand32, sha256};
 use crate::pad::{pad, padme, unpad};
 use crate::{Error, Result, Rng};
 
 const MAGIC: &[u8; 6] = b"HUSHDR";
-const DROP_VERSION: u8 = 2;
+const DROP_VERSION: u8 = 3;
 const ID_LEN: usize = 16;
 const PREFIX_LEN: usize = MAGIC.len() + 1 + ID_LEN;
-const WRAPPED_LEN: usize = XNONCE_LEN + 32 + TAG_LEN;
+const WRAPPED_LEN: usize = XSEAL_OVERHEAD + 32;
+/// What an identity stanza seals: the drop id, then the file key.
+const SEALED_KEY_LEN: usize = ID_LEN + 32;
 const STANZA_LINK: u8 = 1;
 const STANZA_KEM: u8 = 2;
 
@@ -145,10 +146,10 @@ fn segment_padded_len(total: u64, index: u32) -> usize {
     }
 }
 
-fn segment_nonce(index: u32, last: bool) -> [u8; 12] {
-    let mut nonce = [0u8; 12];
-    nonce[3] = u8::from(last);
-    nonce[4..].copy_from_slice(&u64::from(index).to_be_bytes());
+fn segment_nonce(index: u32, last: bool) -> [u8; NONCE_LEN] {
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce[15] = u8::from(last);
+    nonce[16..].copy_from_slice(&u64::from(index).to_be_bytes());
     nonce
 }
 
@@ -182,9 +183,8 @@ fn wrap_link(root: &[u8; 32], drop_id: &[u8; ID_LEN]) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(expand32(root, b"hush/v2/drop/wrap-link", &[drop_id]))
 }
 
-fn wrap_kem(ss: &[u8; 32], ct: &[u8], ek: &[u8], drop_id: &[u8; ID_LEN]) -> Zeroizing<[u8; 32]> {
-    let prk = Zeroizing::new(extract(b"hush/v2/drop/kem", &[ss.as_slice(), ct, ek].concat()));
-    Zeroizing::new(expand32(&prk, b"hush/v2/drop/wrap-kem", &[drop_id]))
+fn sealed_key_len() -> usize {
+    crate::kem::seal_overhead() + SEALED_KEY_LEN
 }
 
 /// Seals one drop: its key, identifier and stream length.
@@ -283,11 +283,11 @@ impl Sealer {
                     out.extend_from_slice(&xseal(&wrap_link(root, &self.drop_id), &aad, &*self.key, rng));
                 }
                 Recipient::Key { ek, epoch } => {
-                    let (ct, ss) = encapsulate(ek, rng)?;
+                    let pt = Zeroizing::new([self.drop_id.as_slice(), &*self.key].concat());
+                    let sealed = crate::kem::seal(ek, &pt, rng)?;
                     out.push(STANZA_KEM);
                     out.extend_from_slice(&epoch.to_be_bytes());
-                    out.extend_from_slice(&ct);
-                    out.extend_from_slice(&xseal(&wrap_kem(&ss, &ct, ek, &self.drop_id), &aad, &*self.key, rng));
+                    out.extend_from_slice(&sealed);
                 }
             }
         }
@@ -298,8 +298,7 @@ impl Sealer {
             Some(me) => {
                 let sig = me.sign(b"drop", &signed(&self.drop_id, &stanzas_hash, &body), rng);
                 body.push(1);
-                body.extend_from_slice(me.public().ed_pk());
-                body.extend_from_slice(me.public().mldsa_pk());
+                body.extend_from_slice(me.public().key());
                 body.extend_from_slice(&sig);
             }
         }
@@ -490,15 +489,13 @@ pub fn open_header(header: &[u8], unlock: &Unlock<'_>, now_ms: u64) -> Result<Op
             }
             STANZA_KEM => {
                 let epoch = r.u32()?;
-                let ct = r.take(CT_LEN)?;
-                let wrapped = r.take(WRAPPED_LEN)?;
+                let sealed = r.take(sealed_key_len())?;
                 match unlock {
-                    Unlock::Identity(me) => {
-                        let spk: KemSecret = me.spk(epoch);
-                        spk.decapsulate(ct)
-                            .ok()
-                            .and_then(|ss| xopen(&wrap_kem(&ss, ct, &spk.public(), &drop_id), &aad, wrapped).ok())
-                    }
+                    // The sealed box binds the recipient's key; the drop id inside binds the drop.
+                    Unlock::Identity(me) => me.spk(epoch).open(sealed).ok().and_then(|pt| {
+                        let (id, k) = pt.split_at_checked(ID_LEN)?;
+                        (k.len() == 32 && id == drop_id).then(|| k.to_vec())
+                    }),
                     _ => None,
                 }
             }
@@ -527,10 +524,9 @@ pub fn open_header(header: &[u8], unlock: &Unlock<'_>, now_ms: u64) -> Result<Op
     let sender = match mr.u8()? {
         0 => None,
         1 => {
-            let ed_pk = mr.take(ED_PK_LEN)?;
-            let mldsa_pk = mr.take(MLDSA_PK_LEN)?;
+            let pk = mr.take(PK_LEN)?;
             let sig = mr.take(SIG_LEN)?;
-            let who = PublicIdentity::from_keys(ed_pk, mldsa_pk)?;
+            let who = PublicIdentity::from_key(pk)?;
             who.verify(b"drop", &signed(&drop_id, &stanzas_hash, &body[..signed_len]), sig)?;
             Some(who)
         }
@@ -725,6 +721,10 @@ mod tests {
             open_header(&header, &Unlock::Identity(&carol), NOW).unwrap_err(),
             Error::Decrypt
         );
+        // A bit flipped inside bob's sealed box (after the stanza type and epoch).
+        let mut t = header.clone();
+        t[PREFIX_LEN + 1 + 1 + 4 + 100] ^= 1;
+        assert!(open_header(&t, &Unlock::Identity(&bob), NOW).is_err());
         assert_eq!(
             open_header(&header, &Unlock::Secret(&[0; 32]), NOW).unwrap_err(),
             Error::Decrypt

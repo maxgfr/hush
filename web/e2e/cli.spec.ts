@@ -50,7 +50,7 @@ test("hush new prints a link the web app opens", async () => {
   const p = run(["new", "--base", "https://maxgfr.github.io/hush/"]);
   expect(await p.exited).toBe(0);
   expect(p.out[0]).toMatch(
-    /^https:\/\/maxgfr\.github\.io\/hush\/#2\.s\.[A-Za-z0-9_-]{43}\.[0-9a-z]+$/,
+    /^https:\/\/maxgfr\.github\.io\/hush\/#3\.s\.[A-Za-z0-9_-]{43}\.[0-9a-z]+$/,
   );
 });
 
@@ -139,7 +139,7 @@ test("the CLI drops a folder: the browser gets it from the sealed copy once the 
   expect(await cli.exited).toBe(0);
   expect(cli.err.join("\n")).toContain("the link works without you now");
   const link = cli.out[0] ?? "";
-  expect(link).toContain("#2.d.");
+  expect(link).toContain("#3.d.");
   const bob = await person(browser, "Bob");
   await bob.page.goto(link);
   await expect(bob.page.getByText("photos/2026/big.jpg")).toBeVisible({ timeout: 30_000 });

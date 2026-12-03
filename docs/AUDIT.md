@@ -1,5 +1,7 @@
 # Security audit, October 2026
 
+> **Since December 2026** every primitive comes from [pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max` (ML-KEM-1024 + ECDH P-384, composite ML-DSA-87 + ECDSA P-384, XChaCha20-Poly1305), instead of the X-Wing, Ed25519 + ML-DSA-65 and ChaCha20-Poly1305 reviewed below. The protocol findings (handshakes, session, envelopes, vault, drops) still apply; the notes on the primitive crates describe the earlier code. See [PROTOCOL.md](../PROTOCOL.md) and [SECURITY.md](../SECURITY.md) for the current state.
+
 An internal review of hush: protocol, Rust core, web app and CLI. Each part was compared against the literature and specifications it builds on. Findings were fixed in the same change as this document. This is not an independent audit: the same people wrote and reviewed the code. The limits that remain are listed at the end and in [SECURITY.md](../SECURITY.md).
 
 ## Method

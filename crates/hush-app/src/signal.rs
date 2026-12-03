@@ -8,7 +8,6 @@ use futures_util::{SinkExt, StreamExt};
 use hush_core::envelope::{self, Envelope, PeerTag, ReplayGuard};
 use k256::schnorr::SigningKey;
 use serde_json::{Value, json};
-use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -53,7 +52,7 @@ pub type Inbound = mpsc::UnboundedSender<(String, [u8; 32])>;
 
 fn backoff(attempt: u32) -> Duration {
     let base = 1000u64.saturating_mul(1 << attempt.min(5)).min(30_000);
-    Duration::from_millis(base / 2 + rand::random::<u64>() % (base / 2 + 1))
+    Duration::from_millis(base / 2 + u64::from_be_bytes(random()) % (base / 2 + 1))
 }
 
 // ── Nostr ───────────────────────────────────────────────────────────────────
@@ -106,7 +105,7 @@ async fn wait_offline(
 }
 
 pub fn spawn_nostr(url: String, inbound: Inbound) -> mpsc::UnboundedSender<OutCmd> {
-    let sk = SigningKey::random(&mut rand::rngs::OsRng);
+    let sk = SigningKey::from_bytes(&crate::blossom::new_key()).expect("a valid throwaway key");
     let own = hex::encode(sk.verifying_key().to_bytes());
     let (tx, mut rx) = mpsc::unbounded_channel::<OutCmd>();
     let key = |t: &[u8; 32]| hex::encode(t);
@@ -545,7 +544,7 @@ impl Rendezvous {
             // The whole envelope, hashed: keyed on a prefix, a relay could send a corrupted copy
             // first and get the genuine one dropped as a duplicate.
             let mut key = topic[..2].to_vec();
-            key.extend_from_slice(&sha2::Sha256::digest(wire.as_bytes())[..16]);
+            key.extend_from_slice(&hush_core::kdf::sha256(&[wire.as_bytes()])[..16]);
             if !self.seen.insert(key) {
                 continue;
             }

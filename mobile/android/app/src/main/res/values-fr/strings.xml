@@ -86,7 +86,7 @@
     <string name="lock">Verrouiller le salon</string>
     <string name="unlock">Déverrouiller le salon</string>
     <string name="locked">Salon verrouillé : plus personne ne peut rejoindre.</string>
-    <string name="new_session_started">Session chiffrée établie (X25519 + ML-KEM-768).</string>
+    <string name="new_session_started">Session chiffrée établie (ML-KEM-1024 + P-384).</string>
     <string name="notice_joined">%1$s a rejoint</string>
     <string name="notice_left">%1$s est parti</string>
     <string name="renamed">%1$s s\'appelle maintenant %2$s.</string>
@@ -149,7 +149,7 @@
     <string name="decline">Refuser</string>
     <string name="wants_to_connect">%1$s (%2$s) veut vous contacter.</string>
 
-    <string name="id_intro">Pas d\'inscription : cet identifiant est calculé sur votre appareil à partir de vos clés publiques (Ed25519 + ML-DSA-65). Personne ne peut l\'usurper.</string>
+    <string name="id_intro">Pas d\'inscription : cet identifiant est calculé sur votre appareil à partir de vos clés publiques (ML-DSA-87 + ECDSA P-384). Personne ne peut l\'usurper.</string>
     <string name="id_create">Créer mon identifiant</string>
     <string name="reachable">Joignable par mon identifiant</string>
     <string name="reachable_hint">Tant que hush est ouvert, les personnes qui connaissent votre identifiant peuvent vous envoyer une demande. Désactivé, personne ne peut vous trouver.</string>

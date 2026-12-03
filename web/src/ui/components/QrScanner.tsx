@@ -12,7 +12,8 @@ interface Detector {
 type DetectorCtor = new (opts: { formats: string[] }) => Detector;
 
 export function QrScanner(props: {
-  onResult: (text: string) => void;
+  /** Return true to keep scanning (e.g. one part of a multi-part code is in). */
+  onResult: (text: string) => boolean | undefined;
   onCancel: () => void;
 }): JSX.Element {
   const video = useRef<HTMLVideoElement>(null);
@@ -59,10 +60,7 @@ export function QrScanner(props: {
                 ?.data ?? null;
           }
         }
-        if (text && !stopped) {
-          props.onResult(text);
-          return;
-        }
+        if (text && !stopped && props.onResult(text) !== true) return;
         timer = setTimeout(scan, 120);
       };
       void scan();

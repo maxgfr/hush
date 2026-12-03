@@ -1,23 +1,29 @@
 # hush protocol
 
-Links are at version 2. Version 2 changed the link handshake (§3) after the [October 2026 audit](docs/AUDIT.md), and version 1 links are refused. Every other format is unchanged since version 1.
+Links are at version 3. Version 3 moved every primitive to [pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`: links of versions 1 and 2 are refused, and so are the bundles, vaults, backups and drops of earlier versions. (Version 2 changed the link handshake, §3, after the [October 2026 audit](docs/AUDIT.md).)
 
 Everything here is implemented once, in `crates/hush-core`. The web app (through WebAssembly), the CLI and the mobile bindings call the same code. This document is the reference for anyone writing another client.
 
-There is a single cipher suite and nothing is negotiated, so nothing can be downgraded.
+There is a single cipher suite, pqbox's `pqbox-max`, and nothing is negotiated, so nothing can be downgraded. Every primitive below is a call to the `pqbox` crate (1.x); pqbox refuses keys, ciphertexts and signatures of any other suite.
 
-- `H` = SHA-256.
-- `Extract(salt, ikm)` and `Expand(prk, info, L)` are HKDF-SHA-256 (RFC 5869).
-- `AEAD` = ChaCha20-Poly1305 (RFC 8439). `XAEAD` = XChaCha20-Poly1305.
-- `KEM` = X-Wing (X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem). Encapsulation key 1216 bytes, ciphertext 1120 bytes, shared secret 32 bytes. Non-contributory X25519 results are rejected.
-- Every label is an ASCII string starting with `hush/v1/`, except the link handshake's protocol name (`hush/v2/…`).
+- `H` = SHA-256. `HMAC` = HMAC-SHA-256.
+- `KDF(ikm, salt, info, L)` = HKDF-SHA-256 (RFC 5869, extract then expand). The derivations below use two shorthands for it:
+  - `Extract(salt, ikm) = KDF(ikm, salt, "hush/v1/extract", 32)`;
+  - `Expand(k, info, L) = KDF(k, no salt, info, L)`.
+- `AEAD(k, n, aad, pt)` = XChaCha20-Poly1305 with the nonce `0^16 || u64(n)`: `ciphertext || tag`.
+- `XAEAD(k, aad, pt)` = pqbox's AEAD format, XChaCha20-Poly1305 with a random nonce: `"PQB" || 0x02 || 0x31 || 0x01 || nonce(24) || ciphertext || tag`, the 6-byte header authenticated with `aad`. 46 bytes of overhead.
+- `KEM` = pqbox-max hybrid KEM: ML-KEM-1024 (FIPS 203) + ECDH P-384, combined as `SHA3-256(ss_mlkem || ss_p384 || ct_p384 || pk_p384 || "pqbox/v1/kem-max")`. Keys and ciphertexts in pqbox's format (6-byte header included): encapsulation key 1671 bytes, ciphertext 1671 bytes, shared secret 32 bytes. Invalid P-384 points are rejected.
+- `SealedBox(ek, pt)` = a pqbox sealed box: `KEM` to `ek`, HKDF-SHA-256, XChaCha20-Poly1305. 1711 bytes of overhead. Anonymous.
+- `Sig` = pqbox-max composite signature: ML-DSA-87 (FIPS 204) **and** ECDSA P-384, both of which must verify. Public key 2695 bytes, signature 4729 bytes (headers included).
+- `Argon2id` (RFC 9106) stretches passphrases.
+- Every label is an ASCII string starting with `hush/v1/` or `hush/v2/`, except the handshakes' protocol names (`hush/v3/…`).
 - Integers are big-endian.
 - `b64u` is unpadded base64url with canonical trailing bits.
 
 ## 1. Links
 
 ```
-https://maxgfr.github.io/hush/#2.<mode>.<b64u(L)>.<expiry>[.h<b64u(header)>.s<servers>][.p]
+https://maxgfr.github.io/hush/#3.<mode>.<b64u(L)>.<expiry>[.h<b64u(header)>.s<servers>][.p]
 mode    s (one-to-one) | g (group) | d (drop: one-to-one, files only, see §9)
 L       32 random bytes
 expiry  minutes since the Unix epoch, base 36, no leading zero
@@ -25,7 +31,7 @@ expiry  minutes since the Unix epoch, base 36, no leading zero
         servers = 1 to 4 hosts (`name[:port]`, lowercase, not ending in `.p`) joined by `~`
 .p      the link needs a passphrase
 
-https://maxgfr.github.io/hush/#2.r.h<b64u(header)>.s<servers>      a drop sealed to identities: no secret
+https://maxgfr.github.io/hush/#3.r.h<b64u(header)>.s<servers>      a drop sealed to identities: no secret
 ```
 
 Hosts contain dots, so only the first four fields split on `.`; the rest is the optional locator, then `.p`. A host is reached over HTTPS, except `localhost` and `127.0.0.1` (plain HTTP, for tests).
@@ -45,11 +51,11 @@ Clients listen on the topics of today and yesterday.
 ## 2. Envelopes (signaling)
 
 ```
-envelope = 0x01 || nonce(24) || XAEAD(env_key, nonce, aad = "hush/v1/env" || 0x01 || topic, pad(inner))
+envelope = 0x02 || XAEAD(env_key, aad = "hush/v1/env" || 0x02 || topic, pad(inner))
 inner    = ts_ms(u64) || from(16) || to(16, all zero = everyone) || kind(1) || body
 ```
 
-- **Validity:** an envelope is accepted once and only within ±120 s of `ts_ms`, or ±600 s when it was carried by hand as a code. Its nonce is remembered until `ts_ms + 600 s`. When too many fresh nonces are pending, new envelopes are refused rather than old nonces forgotten.
+- **Validity:** an envelope is accepted once and only within ±120 s of `ts_ms`, or ±600 s when it was carried by hand as a code. Its XAEAD nonce is remembered until `ts_ms + 600 s`. When too many fresh nonces are pending, new envelopes are refused rather than old nonces forgotten.
 - **Tags:** `from` and `to` are random tags, one per app session. They never identify a person.
 - **Kinds:**
 
@@ -67,16 +73,16 @@ inner    = ts_ms(u64) || from(16) || to(16, all zero = everyone) || kind(1) || b
 **Transports.** These carry `b64u(envelope)` and never look inside:
 - **Nostr:** ephemeral events of kind 21918, tagged `["t", hex(topic)]` and signed with a throwaway secp256k1 key.
 - **WebTorrent trackers:** the `info_hash` is `topic[..20]`, and the envelope goes in an offer's `sdp` field.
-- **By hand:** `hushcode:` + b64u(envelope), as a QR code or text.
+- **By hand:** `hushcode:` + b64u(envelope), as a QR code or text. A code longer than 1400 characters (a handshake carries ML-KEM-1024 ciphertexts and ML-DSA-87 signatures) is shown as several QR codes, `hushpart:` tag `:` i `/` n `:` chunk, where the tag is the code's last 6 characters; the reader joins the parts, in any order, back into the code. Parts carry no authority of their own: the joined code is opened like any other.
 
 **Padding.** `pad(x) = u32(len(x)) || x || zeros`, up to `max(256, Padmé(len + 4))`.
 
-## 3. Link handshake: `NNpsk0 + X-Wing`
+## 3. Link handshake: `NNpsk0 + pqbox-max`
 
 This is a Noise-style symmetric state (§5.2 of the Noise spec): `h`, `ck`, `k`, `n`.
 - **MixKey:** `MixKey(ikm)` sets `ck, k = Expand(Extract(ck, ikm), "hush/v1/noise/mix", 64)`.
-- **Encrypt:** `EncryptAndHash` uses `AEAD(k, nonce = 0^4 || u64(n), aad = h)`.
-- **Protocol name:** `hush/v2/link:NNpsk0+XWing+SHA256+ChaChaPoly`.
+- **Encrypt:** `EncryptAndHash` uses `AEAD(k, n, aad = h)`.
+- **Protocol name:** `hush/v3/link:NNpsk0+PqboxMax+SHA256+XChaChaPoly`.
 
 J opens the link; C is a member (the creator, or in a group any member).
 
@@ -84,7 +90,7 @@ J opens the link; C is a member (the creator, or in a group any member).
 h = ck = H(protocol name)
 MixHash("hush/v1/link/prologue" || mode || room_id || u64(expiry)); MixKey(psk)
 
-HS1  J → C   e (X-Wing ek)           MixHash(e); MixKey(e)
+HS1  J → C   e (KEM ek)              MixHash(e); MixKey(e)
              EncryptAndHash(H("hush/v1/sas-commit" || N_J) || payload1)
 HS2  C → J   ct = Encap(e)           MixHash(ct); MixKey(ss)
              EncryptAndHash(N_C || payload2)        h2 = h after this message
@@ -118,7 +124,7 @@ signal   = Expand(root, "hush/v1/session/signal", 32)     env key and topics for
 chain    = Expand(epoch_root, "hush/v1/session/chain" || dir || lane, 32)
            dir: 0 = initiator → responder (J → C), 1 = the other way
 mk_n     = HMAC(chain, 0x01);  chain = HMAC(chain, 0x02)
-frame    = 0x01 || lane(1) || epoch(u32) || ctr(u64) || AEAD(mk_ctr, 0^4 || u64(ctr), aad = header || id, pad(type(1) || body))
+frame    = 0x02 || lane(1) || epoch(u32) || ctr(u64) || AEAD(mk_ctr, ctr, aad = header || id, pad(type(1) || body))
 ```
 
 **Lanes.**
@@ -131,7 +137,7 @@ On WebRTC, lanes 0, 1 and 2 are the negotiated DataChannels with ids 0, 1 and 2 
 
 **Types.**
 - `0` application data.
-- `1` REKEY: `u32(next) || X-Wing ek`.
+- `1` REKEY: `u32(next) || KEM ek`.
 - `2` REKEY_ACK: `u32(next) || ct`.
 - `3` BYE.
 
@@ -166,12 +172,16 @@ file: 0x01 || id(16 ASCII) || u32(index) || ≤ 48 KiB of data          (lane 2,
 ## 5. Identities, bundles, cards
 
 ```
-seed (32) → ed25519 = Expand(seed, "hush/v1/identity/ed25519"), mldsa65 seed = Expand(seed, "hush/v1/identity/mldsa65")
-spk(epoch) = X-Wing key from Expand(seed, "hush/v1/identity/xwing-spk" || u32(epoch))     epoch = day / 7
-id_hash    = H("hush/v1/id" || ed_pk(32) || mldsa_pk(1952))
+seed (32) → sk = Sig key from raw Expand(seed, "hush/v1/identity/sign" || u8(i), 80)       ML-DSA-87 seed(32) || P-384 scalar(48)
+spk(epoch) = KEM key from raw Expand(s, "hush/v1/kem/seed" || u8(i), 112),
+             s = Expand(seed, "hush/v1/identity/spk" || u32(epoch), 32)                      ML-KEM-1024 seed(64) || P-384 scalar(48)
+             i = the first counter (from 0) whose P-384 scalar is valid; 0 but with probability ~2^-190
+             epoch = day / 7
+pk         = the pqbox public key of sk (2695 bytes)
+id_hash    = H("hush/v1/id" || pk)
 identifier = bech32m("hush", 0x00 || id_hash)                                               64 characters
-sig(purpose, m) = Ed25519(M) || ML-DSA-65(M, ctx = "hush/v1")     M = "hush/v1/sig" || id_hash || u8(len) || purpose || m
-bundle = 0x01 || ed_pk || mldsa_pk || u32(spk_epoch) || spk || u64(created) || u64(expires) || u8(n) || name || sig("bundle", …)
+sig(purpose, m) = Sig(sk, M)     M = "hush/v1/sig" || id_hash || u8(len) || purpose || m      (4729 bytes)
+bundle = 0x02 || pk || u32(spk_epoch) || spk(1671) || u64(created) || u64(expires) || u8(n) || name || sig("bundle", …)
 card   = u16(len) || bundle || sig("card", session_hash || H(bundle))
 ```
 
@@ -184,7 +194,7 @@ croot   = Extract("hush/v1/contact", contact_secret)
 topic_d = Expand(croot, "hush/v1/contact/topic" || u32(d));  env = Expand(croot, "hush/v1/contact/env");  psk = Expand(croot, "hush/v1/contact/psk")
 ```
 
-**Reconnecting.** Online clients post HERE on each contact's topic. The side with the smaller `id_hash` starts the contact handshake, `KKpsk0 + X-Wing`, with protocol name `hush/v1/contact:KKpsk0+XWing+SHA256+ChaChaPoly`:
+**Reconnecting.** Online clients post HERE on each contact's topic. The side with the smaller `id_hash` starts the contact handshake, `KKpsk0 + pqbox-max`, with protocol name `hush/v3/contact:KKpsk0+PqboxMax+SHA256+XChaChaPoly`:
 
 ```
 MixHash("hush/v1/contact/prologue" || min(id_a, id_b) || max(id_a, id_b)); MixKey(psk)
@@ -205,14 +215,14 @@ C1's payload carries the requester's bundle. The owner only answers C2 after the
 ## 7. Vault and backups
 
 ```
-vault header = "HUSHVT" || 0x01 || u32(m_kib) || u32(t) || u32(p) || salt(16) || nonce(24) || XAEAD(Argon2id(P), aad = header prefix, DEK)
+vault header = "HUSHVT" || 0x02 || u32(m_kib) || u32(t) || u32(p) || salt(16) || XAEAD(Argon2id(P), aad = header prefix, DEK)
 record       = nonce(24) || XAEAD(Expand(DEK, "hush/v1/vault/records"), aad = "hush/v1/vault/rec" || kind || 0 || id, pad(json))
 storage key  = hex(HMAC(Expand(DEK, "hush/v1/vault/index"), kind || 0 || id)[..16])
-backup       = "HUSHBK" || 0x01 || u32(m_kib) || u32(t) || u32(p) || salt(16) || nonce(24) || XAEAD(Argon2id(P), aad = header, pad(snapshot))
+backup       = "HUSHBK" || 0x02 || u32(m_kib) || u32(t) || u32(p) || salt(16) || XAEAD(Argon2id(P), aad = header, pad(snapshot))
 snapshot     = {"v":1, "identity": {"seed": b64u, "name"} | null, "contacts": [{"id","key","name","bundle","secret","added","history"}], "history": {key: [{"id","mine","ts","text","expiresAt"?}]}}
 ```
 
-Argon2id costs are read from the header. Costs above 1 GiB, 16 passes or 8 lanes are refused.
+Argon2id costs are read from the header. Costs above 256 MiB, 8 passes or 8 lanes are refused.
 
 ## 8. Nearby links (mobile)
 
@@ -275,8 +285,8 @@ n          = max(1, ceil(T / 4 MiB))
 pt_i       = stream bytes of segment i, then zeros up to 4 MiB
              (when n = 1: up to min(4 MiB, padmé(max(T, 1024))))
 K          = 32 random bytes (the file key); drop_id = 16 random bytes
-segment_i  = AEAD(Expand(K, "hush/v2/drop/payload"), nonce_i, aad = drop_id, pt_i)
-nonce_i    = 0 0 0 last || u64(i)        last = 1 for the last segment, else 0
+segment_i  = XChaCha20-Poly1305(Expand(K, "hush/v2/drop/payload"), nonce_i, aad = drop_id, pt_i)
+nonce_i    = 0^15 || last || u64(i)        last = 1 for the last segment, else 0
 ```
 
 Every stored blob but a single-segment one is exactly 4 MiB + 16 bytes. Each segment opens on its own, and the nonce binds its index and whether it is the last: segments cannot be swapped, dropped or the stream cut short. Receivers check the zero padding.
@@ -284,16 +294,16 @@ Every stored blob but a single-segment one is exactly 4 MiB + 16 bytes. Each seg
 **Header.**
 
 ```
-header      = "HUSHDR" || 0x02 || drop_id(16) || u8(count) || stanza{count} || u32(len) || manifest_ct
-aad         = "HUSHDR" || 0x02 || drop_id
-stanza      = 0x01 || XAEAD(Expand(drop_root, "hush/v2/drop/wrap-link" || drop_id), aad, K)                       (link, 72 bytes after the tag)
-            | 0x02 || u32(epoch) || ct(1120) || XAEAD(Expand(Extract("hush/v2/drop/kem", ss || ct || spk), "hush/v2/drop/wrap-kem" || drop_id), aad, K)
+header      = "HUSHDR" || 0x03 || drop_id(16) || u8(count) || stanza{count} || u32(len) || manifest_ct
+aad         = "HUSHDR" || 0x03 || drop_id
+stanza      = 0x01 || XAEAD(Expand(drop_root, "hush/v2/drop/wrap-link" || drop_id), aad, K)        (link, 78 bytes after the tag)
+            | 0x02 || u32(epoch) || SealedBox(spk(epoch), drop_id || K)                          (identity, 1759 bytes after the epoch)
 manifest_ct = XAEAD(Expand(K, "hush/v2/drop/manifest"), aad = header up to u32(len), pad(manifest))
 ```
 
 - At most 16 stanzas. A drop with none opens only with `K` (§4).
 - Link stanza: `drop_root = Extract("hush/v2/drop/link", L)`; with a passphrase `P`, `drop_root = Extract(that, Argon2id(P, salt = H("hush/v1/link/pass" || L)[..16], m = 64 MiB, t = 3, p = 1))`. The labels keep it apart from the session keys of the same link.
-- Identity stanza: `(ct, ss) = X-Wing encapsulation to spk(epoch)`, the recipient's signed prekey from its bundle (§5). The recipient derives `spk(epoch)` from its seed and tries every identity stanza; the stanza does not name the recipient.
+- Identity stanza: a sealed box to `spk(epoch)`, the recipient's signed prekey from its bundle (§5). It binds the recipient's key; the `drop_id` inside binds the drop, and a recipient refuses a stanza whose `drop_id` is not the header's. The recipient derives `spk(epoch)` from its seed and tries every identity stanza; the stanza does not name the recipient.
 
 **Manifest.**
 
@@ -302,7 +312,7 @@ manifest = u64(created_ms) || u64(expires_ms) || u8(once) || delete_key(32)
          || u32(n) || H(segment_0) … H(segment_n-1)
          || u32(files) || { u16(len) || path || u64(size) || u8(len) || mime || H(file) }*
          || 0x00                                                               unsigned
-          | 0x01 || ed_pk(32) || mldsa_pk(1952) || sig("drop", drop_id || H(stanzas) || H(manifest up to here))
+          | 0x01 || pk(2695) || sig("drop", drop_id || H(stanzas) || H(manifest up to here))
 ```
 
 - `H(segment_i)` is the blob address of each segment; the header's own address is in the link.
