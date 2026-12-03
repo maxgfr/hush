@@ -1,6 +1,6 @@
 /**
  * Bundle budget: the JavaScript needed for the first screen (the entry
- * script and everything it imports statically) must stay under 66 KB gzip.
+ * script and everything it imports statically) must stay under 67 KB gzip.
  * Lazily loaded chunks (QR scanner) are reported but not counted. The Rust
  * core (.wasm) has its own budget.
  */
@@ -10,7 +10,9 @@ import { gzipSync } from "node:zlib";
 
 // 60 KB until drops: the core's drop bindings (their JavaScript glue cannot load later) and the
 // first screen's drop entry points added about 5 KB; the drop screens and code load on first use.
-export const BUDGET_GZIP = 66 * 1024;
+// 66 KB until pqbox: the core's streaming SHA-256 binding and the copy naming the new suite added
+// about 0.6 KB (the offline codes panel now loads on first use).
+export const BUDGET_GZIP = 67 * 1024;
 // 200 KB until pqbox: its pqbox-max suite (ML-KEM-1024, ML-DSA-87, P-384) and the code of the
 // suites it can also read took the core from about 130 KB to 215 KB gzip.
 export const WASM_BUDGET_GZIP = 240 * 1024;
