@@ -7,11 +7,9 @@
 //! record = XAEAD(DEK_rec, aad = "hush/v1/vault/rec" || kind || 0 || id, plaintext)
 //! index  = HMAC(DEK_idx, kind || 0 || id)[..16]    storage keys never reveal contact ids
 //! ```
-//! `XAEAD` is pqbox's XChaCha20-Poly1305 format, HMAC and Expand come from pqbox too. Argon2id is
-//! the `argon2` crate (the release pqbox pins): pqbox 1.x only exposes it as PHC password hashing,
-//! with a random salt and no key output, and a key must be derived again from the stored salt.
+//! `XAEAD` is pqbox's XChaCha20-Poly1305 format; HMAC, Expand and Argon2id (version 0x13, no
+//! secret or associated data, `password::derive_key`) come from pqbox too.
 
-use argon2::{Algorithm, Argon2, Params, Version};
 use zeroize::Zeroizing;
 
 use crate::aead::{XSEAL_OVERHEAD, xopen, xseal};
@@ -32,13 +30,18 @@ pub struct KdfParams {
     pub p: u32,
 }
 
+/// Argon2id costs new vaults and backups of format [`VERSION`] 2 are written with: 64 MiB, 3
+/// passes, 1 lane (about a second in WebAssembly). Each header stores its costs, so a later format
+/// can raise them and still read these.
+pub const V2_KDF: KdfParams = KdfParams {
+    m_kib: 64 * 1024,
+    t: 3,
+    p: 1,
+};
+
 impl KdfParams {
-    /// Default for the vault and backups: 64 MiB, 3 passes (about a second in WebAssembly).
-    pub const DEFAULT: KdfParams = KdfParams {
-        m_kib: 64 * 1024,
-        t: 3,
-        p: 1,
-    };
+    /// The costs the current format writes ([`V2_KDF`]).
+    pub const DEFAULT: KdfParams = V2_KDF;
 
     fn validate(self) -> Result<Self> {
         // Refuse costs a crafted backup could use to exhaust memory or time (a phone is killed
@@ -79,11 +82,14 @@ impl KdfParams {
 /// # Errors
 /// [`Error::InvalidParameter`] for out-of-range costs or a short salt.
 pub fn argon2id(password: &[u8], salt: &[u8], params: KdfParams) -> Result<Zeroizing<[u8; 32]>> {
-    let params = Params::new(params.m_kib, params.t, params.p, Some(32)).map_err(|_| Error::InvalidParameter)?;
+    let params = pqbox::password::Params {
+        m_cost: params.m_kib,
+        t_cost: params.t,
+        p_cost: params.p,
+    };
+    let key = pqbox::password::derive_key(password, salt, params, 32).map_err(|_| Error::InvalidParameter)?;
     let mut out = Zeroizing::new([0u8; 32]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password, salt, &mut *out)
-        .map_err(|_| Error::InvalidParameter)?;
+    out.copy_from_slice(key.as_bytes());
     Ok(out)
 }
 
