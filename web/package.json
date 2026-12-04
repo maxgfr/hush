@@ -22,7 +22,7 @@
     "@preact/signals": "2.11.2",
     "jsqr": "1.4.0",
     "llm-connect": "2.7.0",
-    "preact": "10.29.8",
+    "preact": "11.2.0",
     "uqr": "0.1.3"
   },
   "devDependencies": {
