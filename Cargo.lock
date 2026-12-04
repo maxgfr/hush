@@ -1594,7 +1594,7 @@ dependencies = [
 
 [[package]]
 name = "hush-cli"
-version = "4.1.1"
+version = "4.1.2"
 dependencies = [
  "anyhow",
  "clap",
