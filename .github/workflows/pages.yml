@@ -23,9 +23,17 @@ jobs:
     defaults:
       run:
         working-directory: web
+    env:
+      # The web app is served from the last commit before 4.0 (18e8623, released as cli-v3.3.1):
+      # 4.0 refuses the vaults and backups written before it (issue #24), so existing users could
+      # no longer open their contacts and history. This pins the deployed app only; the CLI and
+      # the phone apps keep the current format, so vaults made since 4.0 stay readable there.
+      # Remove the pin once main opens and migrates the older format.
+      WEB_REF: 18e86234d0646aa0272a5ee69a4e8597f3e2541c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.WEB_REF }}
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
