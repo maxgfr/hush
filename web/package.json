@@ -1,6 +1,6 @@
 {
   "name": "hush-web",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "private": true,
   "description": "Post-quantum, end-to-end encrypted messaging between browsers. No account, no server.",
   "license": "MIT",
