@@ -15,8 +15,9 @@ import { gzipSync } from "node:zlib";
 export const BUDGET_GZIP = 67 * 1024;
 // 200 KB until pqbox: its pqbox-max suite (ML-KEM-1024, ML-DSA-87, P-384) and the code of the
 // suites it can also read took the core from about 130 KB to 215 KB gzip, and pqbox 1.1's
-// ML-KEM (libcrux) to 236 KB.
-export const WASM_BUDGET_GZIP = 240 * 1024;
+// ML-KEM (libcrux) to 236 KB. 240 KB until pqbox 1.2's cargo features: building pqbox-max alone,
+// without the xwing suite hush never accepts, brought it down to 175 KB.
+export const WASM_BUDGET_GZIP = 180 * 1024;
 const DIST = resolve(import.meta.dir, "../dist");
 
 const gz = (file: string) => gzipSync(readFileSync(file), { level: 9 }).length;

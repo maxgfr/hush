@@ -240,11 +240,14 @@ mod tests {
 
     #[test]
     fn other_suites_are_refused() {
+        // hush builds pqbox with pqbox-max only: a key of the same length labelled with another
+        // suite id (0x01 xwing, 0x03 pqbox-paranoid) is refused, never read as pqbox-max.
         let mut rng = crate::test_rng::rng();
-        let xwing = SecretKey::generate(pqbox::Suite::XWing, &mut rng).unwrap();
-        assert_eq!(
-            PublicIdentity::from_key(&xwing.public_key().to_bytes()).unwrap_err(),
-            Error::Malformed
-        );
+        let pk = Identity::generate(&mut rng).public().key().to_vec();
+        for suite in [0x01, 0x03] {
+            let mut other = pk.clone();
+            other[HEADER_LEN - 1] = suite;
+            assert_eq!(PublicIdentity::from_key(&other).unwrap_err(), Error::Malformed);
+        }
     }
 }

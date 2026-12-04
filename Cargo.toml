@@ -40,8 +40,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
-[profile.dev.package.ml-kem]
-opt-level = 3
 [profile.dev.package.libcrux-ml-kem]
 opt-level = 3
 [profile.dev.package.libcrux-sha3]

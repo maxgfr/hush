@@ -174,12 +174,15 @@ mod tests {
 
     #[test]
     fn other_suites_are_refused() {
+        // hush builds pqbox with pqbox-max only: a key of the same length labelled with another
+        // suite id (0x01 xwing, 0x03 pqbox-paranoid) is refused, never read as pqbox-max.
         let mut rng = crate::test_rng::rng();
-        let xwing = SecretKey::generate(Suite::XWing, &mut rng).unwrap();
-        assert_eq!(
-            encapsulate(&xwing.public_key().to_bytes(), &mut rng).unwrap_err(),
-            Error::Malformed
-        );
+        let ek = KemSecret::generate(&mut rng).public();
+        for suite in [0x01, 0x03] {
+            let mut other = ek.clone();
+            other[format::HEADER_LEN - 1] = suite;
+            assert_eq!(encapsulate(&other, &mut rng).unwrap_err(), Error::Malformed);
+        }
     }
 
     #[test]
