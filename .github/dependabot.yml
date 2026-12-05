@@ -44,6 +44,11 @@ updates:
       web:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # Playwright 1.64+ ships a WebKit build in which two pages never open their WebRTC data channel
+      # (e2e/direct and e2e/manual fail on macOS while Chromium passes). Lift once a release fixes it.
+      - dependency-name: "@playwright/test"
+        versions: [">=1.64.0"]
 
   - package-ecosystem: gradle
     directory: /mobile/android
