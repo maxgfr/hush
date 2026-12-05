@@ -40,7 +40,7 @@ impl Default for Blossom {
 /// # Errors
 /// When the bytes are not a valid secp256k1 secret (probability about 2⁻¹²⁸).
 pub fn signing_key(secret: &[u8; 32]) -> Result<SigningKey> {
-    SigningKey::from_bytes(secret).map_err(|_| anyhow!("invalid drop key"))
+    SigningKey::from_bytes(&(*secret).into()).map_err(|_| anyhow!("invalid drop key"))
 }
 
 /// A fresh throwaway key, as the 32 bytes to keep in a manifest.
@@ -48,7 +48,7 @@ pub fn signing_key(secret: &[u8; 32]) -> Result<SigningKey> {
 pub fn new_key() -> [u8; 32] {
     loop {
         let k = random::<32>();
-        if SigningKey::from_bytes(&k).is_ok() {
+        if SigningKey::from_bytes(&k.into()).is_ok() {
             return k;
         }
     }
