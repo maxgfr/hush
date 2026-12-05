@@ -105,7 +105,7 @@ async fn wait_offline(
 }
 
 pub fn spawn_nostr(url: String, inbound: Inbound) -> mpsc::UnboundedSender<OutCmd> {
-    let sk = SigningKey::from_bytes(&crate::blossom::new_key()).expect("a valid throwaway key");
+    let sk = crate::blossom::signing_key(&crate::blossom::new_key()).expect("a valid throwaway key");
     let own = hex::encode(sk.verifying_key().to_bytes());
     let (tx, mut rx) = mpsc::unbounded_channel::<OutCmd>();
     let key = |t: &[u8; 32]| hex::encode(t);
