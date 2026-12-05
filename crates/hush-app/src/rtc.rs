@@ -7,6 +7,7 @@
 
 use anyhow::{Result, anyhow};
 use bytes::BytesMut;
+use rtc::peer_connection::configuration::setting_engine::SctpMaxMessageSize;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -15,7 +16,7 @@ use webrtc::media_stream::track_remote::TrackRemote;
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
     RTCIceGatheringState, RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionState, RTCSessionDescription,
-    SettingEngine,
+    SettingEngineBuilder,
 };
 
 pub const LABELS: [&str; 3] = ["ctrl", "chat", "file"];
@@ -111,11 +112,10 @@ async fn run<K: Copy + Send + 'static>(
     let (internal_tx, mut internal) = mpsc::unbounded_channel();
     let mut media = MediaEngine::default();
     media.register_default_codecs()?;
-    let mut setting = SettingEngine::default();
     // Browsers send messages up to 256 KiB.
-    setting.set_sctp_max_message_size(
-        rtc::peer_connection::configuration::setting_engine::SctpMaxMessageSize::Bounded(262_144),
-    );
+    let setting = SettingEngineBuilder::new()
+        .with_sctp_max_message_size(SctpMaxMessageSize::Bounded(262_144))
+        .build();
     let servers = opts
         .ice_servers
         .into_iter()
