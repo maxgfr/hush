@@ -17,6 +17,11 @@ updates:
         patterns: ["*"]
         exclude-patterns: ["pqbox"]
         update-types: [minor, patch]
+    ignore:
+      # libc 0.2.190 made SYSPROTO_CONTROL macOS-only, which breaks nix 0.31 (under webrtc's rtc-shared)
+      # on iOS; hush-ffi pins 0.2.189. Lift both once rtc-shared moves to a nix that builds with it.
+      - dependency-name: "libc"
+        versions: [">=0.2.190"]
 
   # The fuzz targets are a workspace of their own, with their own lock file.
   - package-ecosystem: cargo
