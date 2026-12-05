@@ -21,11 +21,9 @@ const MAX_SERVER_MESSAGE: usize = 4 * hush_core::stream::MAX_RECORD / 3 + 64 * 1
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect(url: &str) -> Option<Socket> {
-    let config = WebSocketConfig {
-        max_message_size: Some(MAX_SERVER_MESSAGE),
-        max_frame_size: Some(MAX_SERVER_MESSAGE),
-        ..Default::default()
-    };
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_SERVER_MESSAGE))
+        .max_frame_size(Some(MAX_SERVER_MESSAGE));
     let (ws, _) = tokio_tungstenite::connect_async_with_config(url, Some(config), false)
         .await
         .ok()?;
