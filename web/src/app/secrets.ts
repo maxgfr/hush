@@ -2,14 +2,12 @@
  * Small secrets kept outside the vault (today: the TURN server's credential),
  * in llm-connect's sealedStore: PQBox under a random IndexedDB key,
  * both in IndexedDB (`hush-sealed`, apart from the vault's database so erasing
- * the vault keeps them), a fresh IV on every write and the name bound to the
- * record. The point is the key the browser will not hand out, which the core
- * (pqbox) cannot provide: a dump of the origin's storage only yields opaque
- * bytes. A script of another `maxgfr.github.io` site could still ask the
- * browser to decrypt, which is why the UI asks for a login made for this relay
+ * the vault keeps them), a fresh nonce on every write and the name bound to the
+ * record. The device key and ciphertext are both stored in IndexedDB; a script
+ * running on the same origin or a complete origin storage dump can obtain both. which is why the UI asks for a login made for this relay
  * only. This is the one place the web app encrypts outside the core.
  *
- * Every access is guarded: without IndexedDB or WebCrypto, nothing is kept.
+ * Every access is guarded: without IndexedDB or usable cryptography, nothing is kept.
  */
 import { sealedStore } from "llm-connect/sealed-store";
 

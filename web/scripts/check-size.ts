@@ -1,6 +1,6 @@
 /**
  * Bundle budget: the JavaScript needed for the first screen (the entry
- * script and everything it imports statically) must stay under 67 KB gzip.
+ * script and everything it imports statically) must stay under 69 KB gzip.
  * Lazily loaded chunks (QR scanner) are reported but not counted. The Rust
  * core (.wasm) has its own budget.
  */
@@ -12,7 +12,8 @@ import { gzipSync } from "node:zlib";
 // first screen's drop entry points added about 5 KB; the drop screens and code load on first use.
 // 66 KB until pqbox: the core's streaming SHA-256 binding and the copy naming the new suite added
 // about 0.6 KB (the offline codes panel now loads on first use).
-export const BUDGET_GZIP = 67 * 1024;
+// PQBox sealed-store 3 adds its historical-read migration path (measured 67.8 KB).
+export const BUDGET_GZIP = 69 * 1024;
 // 200 KB until pqbox: its pqbox-max suite (ML-KEM-1024, ML-DSA-87, P-384) and the code of the
 // suites it can also read took the core from about 130 KB to 215 KB gzip, and pqbox 1.1's
 // ML-KEM (libcrux) to 236 KB. 240 KB until pqbox 1.2's cargo features: building pqbox-max alone,

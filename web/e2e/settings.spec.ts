@@ -4,7 +4,7 @@ import { open, person } from "./helpers";
 /** What the sealed store holds for the TURN password, and which hush databases exist. */
 function atRest(page: import("@playwright/test").Page, secret: string) {
   return page.evaluate(async (secret) => {
-    const record = await new Promise<{ v?: number; ciphertext?: ArrayBuffer } | null>((resolve) => {
+    const record = await new Promise<Uint8Array | null>((resolve) => {
       const open = indexedDB.open("hush-sealed");
       open.onupgradeneeded = () => open.transaction?.abort();
       open.onerror = () => resolve(null);
@@ -14,9 +14,15 @@ function atRest(page: import("@playwright/test").Page, secret: string) {
         get.onerror = () => resolve(null);
       };
     });
-    const bytes = record?.ciphertext ? new TextDecoder("latin1").decode(record.ciphertext) : "";
+    const pqbox =
+      record instanceof Uint8Array &&
+      record[0] === 3 &&
+      record[1] === 0x50 &&
+      record[2] === 0x51 &&
+      record[3] === 0x42;
+    const bytes = pqbox ? new TextDecoder("latin1").decode(record) : "";
     return {
-      v: record?.v ?? null,
+      v: pqbox ? record[0] : null,
       clear: bytes.includes(secret),
       databases: (await indexedDB.databases())
         .map((d) => d.name ?? "")
@@ -42,7 +48,7 @@ test("the TURN password is never kept in clear, and survives a reload", async ({
   expect(stored).toContain("relay.example");
   expect(stored).not.toContain("hunter2-turn");
   expect(await atRest(page, "hunter2-turn")).toEqual({
-    v: 2,
+    v: 3,
     clear: false,
     databases: ["hush-sealed"],
   });
