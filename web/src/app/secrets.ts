@@ -1,6 +1,6 @@
 /**
  * Small secrets kept outside the vault (today: the TURN server's credential),
- * in llm-connect's sealedStore: AES-GCM under a non-extractable WebCrypto key,
+ * in llm-connect's sealedStore: PQBox under a random IndexedDB key,
  * both in IndexedDB (`hush-sealed`, apart from the vault's database so erasing
  * the vault keeps them), a fresh IV on every write and the name bound to the
  * record. The point is the key the browser will not hand out, which the core
@@ -11,7 +11,7 @@
  *
  * Every access is guarded: without IndexedDB or WebCrypto, nothing is kept.
  */
-import { sealedStore } from "llm-connect";
+import { sealedStore } from "llm-connect/sealed-store";
 
 const sealed = sealedStore({ dbName: "hush-sealed" });
 
