@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Air, Events, config, relay, relay_with_tap};
+use common::{Air, Events, config, relay, relay_with_loss, relay_with_tap};
 use hush_app::contacts::Cmd as ContactCmd;
 use hush_app::signal::LinkId;
 use hush_app::{
@@ -210,6 +210,19 @@ async fn link_conversation(
         .await;
     assert_eq!(reason, EndReason::PeerLeft);
     saved
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn link_survives_a_lost_handshake_response_or_final_message() {
+    // The relay sees the joiner's first message, the creator's response and
+    // the joiner's final reply. Lose each of the latter two in turn.
+    for lost in [2, 3] {
+        let (r, _tap) = relay_with_loss(lost).await;
+        let mut alice = person("Alice", None, false, vec![r.clone()]);
+        let mut bob = person("Bob", None, false, vec![r]);
+        let saved = link_conversation(&mut alice, &mut bob, |p| p == PathKind::Direct).await;
+        assert!(saved.exists());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

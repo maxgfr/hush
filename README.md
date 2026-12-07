@@ -31,6 +31,12 @@
 
 The protocol (handshakes, ratchet, envelopes, vault, backups, drops) is a single Rust crate, and every cryptographic primitive in it comes from [pqbox](https://github.com/maxgfr/pqbox). It is compiled to WebAssembly for the web app. Natively, it powers the engine shared by the CLI and the Android and iOS apps, which also talk over Bluetooth and Wi-Fi with no network at all. See [PROTOCOL.md](PROTOCOL.md) for every byte and [SECURITY.md](SECURITY.md) for what is protected and what is not.
 
+File sharing uses a direct connection when available. Keep the sender's page open until
+delivery or until the app confirms that the encrypted copy is ready. A storage
+outage falls back to a direct-only link, explicitly marked as such; without a
+direct connection or an available sealed copy a download cannot proceed. Public
+storage is best-effort, not a guarantee of availability until expiration.
+
 ## Cryptography
 
 Every primitive comes from [pqbox](https://github.com/maxgfr/pqbox) (`pqbox` 1.x on crates.io), with its strongest default suite, `pqbox-max`. There is one suite and nothing is negotiated.

@@ -246,6 +246,12 @@ pub async fn relay() -> String {
 /// The relay, and every event published on it as `(topic hex, content)`: what anyone subscribed
 /// to the kind sees.
 pub async fn relay_with_tap() -> (String, mpsc::UnboundedReceiver<(String, String)>) {
+    relay_with_loss(0).await
+}
+
+/// A local test relay can lose one ordinary event, counted from 1.
+pub async fn relay_with_loss(drop_event: u64) -> (String, mpsc::UnboundedReceiver<(String, String)>) {
+    let sent = Arc::new(AtomicU64::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (bus, _) = tokio::sync::broadcast::channel::<Value>(4096);
@@ -254,6 +260,7 @@ pub async fn relay_with_tap() -> (String, mpsc::UnboundedReceiver<(String, Strin
         while let Ok((stream, _)) = listener.accept().await {
             let bus = bus.clone();
             let tap = tap.clone();
+            let sent = Arc::clone(&sent);
             tokio::spawn(async move {
                 let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
                     return;
@@ -278,7 +285,9 @@ pub async fn relay_with_tap() -> (String, mpsc::UnboundedReceiver<(String, Strin
                                     if let (Some(topic), Some(content)) = tagged {
                                         let _ = tap.send((topic.to_string(), content.to_string()));
                                     }
-                                    let _ = bus.send(ev.clone());
+                                    if sent.fetch_add(1, Ordering::SeqCst) + 1 != drop_event {
+                                        let _ = bus.send(ev.clone());
+                                    }
                                 }
                                 _ => {}
                             }

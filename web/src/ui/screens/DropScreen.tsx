@@ -5,7 +5,13 @@ import { OutgoingDrop } from "../../app/drop";
 import { blossomServers } from "../../app/settings";
 import { go, view } from "../../app/state";
 import { contacts, vaultState } from "../../app/store";
-import { type DropEntry, entriesFromDrop, entriesFromFiles, MAX_TOTAL } from "../../drop/entries";
+import {
+  type DropEntry,
+  entriesFromDrop,
+  entriesFromFiles,
+  MAX_FILES,
+  MAX_TOTAL,
+} from "../../drop/entries";
 import { formatSize } from "../components/FileCard";
 import { Icon } from "../components/Icons";
 import { QrCode } from "../components/QrCode";
@@ -88,13 +94,22 @@ function Compose(props: { initial: DropEntry[] }): JSX.Element {
   const total = entries.reduce((n, e) => n + e.file.size, 0);
   const add = (more: DropEntry[]) => {
     const seen = new Set(entries.map((e) => e.path.toLowerCase()));
-    setEntries([...entries, ...more.filter((e) => !seen.has(e.path.toLowerCase()))]);
+    setEntries([
+      ...entries,
+      ...more.filter((e) => {
+        const key = e.path.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }),
+    ]);
   };
   const unlocked = vaultState.value === "unlocked";
   const people = target === "people";
   const picked = contacts.value.filter((c) => chosen.has(c.key));
   const ready =
     entries.length > 0 &&
+    entries.length <= MAX_FILES &&
     total <= MAX_TOTAL &&
     (!people || (unlocked && (picked.length > 0 || me)));
   const send = (e: Event) => {
@@ -121,6 +136,7 @@ function Compose(props: { initial: DropEntry[] }): JSX.Element {
           <p class="row-between">
             <strong>{t("filesSummary", { n: entries.length, size: formatSize(total) })}</strong>
             {total > MAX_TOTAL && <span class="error">≤ 4 GB</span>}
+            {entries.length > MAX_FILES && <span class="error">≤ {MAX_FILES}</span>}
           </p>
           <ul class="drop-list">
             {entries.slice(0, 200).map((e) => (
@@ -266,6 +282,18 @@ function Sending(props: { drop: OutgoingDrop }): JSX.Element {
   const pct = Math.round(d.progress.value * 100);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(Date.now());
+  // The address bar itself is a shareable invitation while the sender is here.
+  // replaceState updates it without triggering the receiver's hashchange route.
+  useEffect(() => {
+    if (!url) return;
+    const fragment = new URL(url).hash;
+    history.replaceState(null, "", location.pathname + location.search + fragment);
+    return () => {
+      // Do not clear a different invitation that may have just been opened.
+      if (location.hash === fragment)
+        history.replaceState(null, "", location.pathname + location.search);
+    };
+  }, [url]);
   useEffect(() => {
     const i = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(i);
@@ -280,9 +308,10 @@ function Sending(props: { drop: OutgoingDrop }): JSX.Element {
       // the link stays selectable
     }
   };
-  const p2pOnly = d.opts.p2pOnly && !d.sealedToPeople;
+  const p2pOnly = (d.opts.p2pOnly || d.copyUnavailable.value) && !d.sealedToPeople;
   const again = () => {
-    d.close();
+    if (phase === "sealing" || phase === "uploading") void d.cancel();
+    else d.close();
     active.value = null;
   };
   return (
@@ -326,7 +355,7 @@ function Sending(props: { drop: OutgoingDrop }): JSX.Element {
           <p class="meta">
             <Icon name="timer" size={16} />
             {t("expiresIn", { t: duration(d.expiresMs - now) })} ·{" "}
-            {d.opts.once && !p2pOnly ? t("dropOnceShort") : t("dropManyShort")}
+            {p2pOnly ? t("dropDirectOnly") : d.opts.once ? t("dropOnceShort") : t("dropManyShort")}
           </p>
           {d.opts.passphrase && <p class="callout">{t("sharePassphrase")}</p>}
           {d.sealedToPeople && <p class="hint">{t("sealedLinkHint")}</p>}
@@ -338,7 +367,15 @@ function Sending(props: { drop: OutgoingDrop }): JSX.Element {
           <small>{t("uploadingCopy", { p: pct })}</small>
         </div>
       )}
-      {phase === "ready" && !p2pOnly && !d.copyDeleted.value && (
+      {d.copyUnavailable.value && !d.copyDeleted.value && !d.sealedToPeople && (
+        <p class="callout">{t("dropCopyUnavailable")}</p>
+      )}
+      {d.deleteFailed.value && (
+        <p class="error" role="alert">
+          {t("dropDeleteFailed")}
+        </p>
+      )}
+      {phase === "ready" && !p2pOnly && !d.copyDeleted.value && !d.copyUnavailable.value && (
         <p class="ok-line" data-testid="drop-ready">
           <Icon name="check" size={18} />
           {t("copyReady")}
@@ -358,12 +395,15 @@ function Sending(props: { drop: OutgoingDrop }): JSX.Element {
         </p>
       )}
       <div class="row center">
-        {phase !== "failed" && phase !== "cancelled" && !p2pOnly && !d.copyDeleted.value && (
-          <button type="button" class="btn btn-danger-ghost" onClick={() => void d.deleteCopy()}>
-            <Icon name="trash" size={18} />
-            {phase === "ready" ? t("deleteCopy") : t("cancelSend")}
-          </button>
-        )}
+        {phase !== "failed" &&
+          phase !== "cancelled" &&
+          (!p2pOnly || d.deleteFailed.value) &&
+          !d.copyDeleted.value && (
+            <button type="button" class="btn btn-danger-ghost" onClick={() => void d.deleteCopy()}>
+              <Icon name="trash" size={18} />
+              {phase === "ready" ? t("deleteCopy") : t("cancelSend")}
+            </button>
+          )}
         {d.copyDeleted.value && <span class="faint">{t("copyDeleted")}</span>}
         <button type="button" class="btn" onClick={again}>
           <Icon name="plus" size={18} />

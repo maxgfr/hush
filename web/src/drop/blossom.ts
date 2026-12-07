@@ -65,6 +65,7 @@ async function putOnce(host: string, data: Uint8Array, sha: string, sk: Uint8Arr
     },
     credentials: "omit",
     referrerPolicy: "no-referrer",
+    signal: AbortSignal.timeout(45_000),
   });
   if (!res.ok) {
     const why = res.headers.get("x-reason");
@@ -117,16 +118,20 @@ export async function get(
   sha: Uint8Array,
   max: number,
   signal?: AbortSignal,
+  tries = TRIES,
 ): Promise<Uint8Array> {
   const hex = toHex(sha);
   const errors: string[] = [];
-  for (let i = 0; i < TRIES; i++) {
+  for (let i = 0; i < tries; i++) {
+    if (signal?.aborted) throw new Error("cancelled");
     for (const h of hosts) {
       try {
         const res = await fetch(`${serverUrl(h)}/${hex}`, {
           credentials: "omit",
           referrerPolicy: "no-referrer",
-          ...(signal ? { signal } : {}),
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+            : AbortSignal.timeout(30_000),
         });
         if (!res.ok) throw new Error(`${h}: ${res.status}`);
         const len = Number(res.headers.get("content-length") ?? 0);
@@ -140,7 +145,7 @@ export async function get(
         errors.push(e instanceof Error ? e.message : String(e));
       }
     }
-    await sleep(500 << i);
+    if (i + 1 < tries) await sleep(Math.min(500 * 2 ** i, 5000));
   }
   throw new Error([...new Set(errors)].join("; "));
 }
@@ -155,6 +160,7 @@ export async function del(hosts: string[], sha: Uint8Array, sk: Uint8Array): Pro
         headers: { Authorization: auth(sk, "delete", hex) },
         credentials: "omit",
         referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(15_000),
       })
         .then((r) => r.ok || r.status === 404)
         .catch(() => false),

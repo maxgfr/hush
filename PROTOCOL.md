@@ -105,7 +105,7 @@ Two rules make this safe:
 
 The payloads are UTF-8 JSON:
 - HS1: `{"v":1,"name":…}`
-- HS2: `{"v":1,"name":…,"sdp":<offer>}`
+- HS2: `{"v":1,"name":…,"sdp":<offer>}` (web drop links may also carry an optional `dropCount` integer, from 1 to 4096, to indicate how many file offers the recipient must wait for; older clients ignore it).
 - HS3: `{"v":1,"sdp":<answer>}`
 
 **SDP.** The SDP is non-trickle: ICE gathering is complete before it is sent.

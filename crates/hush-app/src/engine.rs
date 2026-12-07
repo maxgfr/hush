@@ -343,6 +343,22 @@ pub(crate) struct Awaiting {
     name: String,
     rtc: Option<RtcTx>,
     since: Instant,
+    hs1: Vec<u8>,
+    hs2: Vec<u8>,
+}
+
+struct CreatingLink {
+    state: LinkCreatorPending,
+    name: String,
+    rtc: RtcTx,
+    since: Instant,
+    hs1: Vec<u8>,
+}
+
+struct FinalLinkReply {
+    hs3: Vec<u8>,
+    since: Instant,
+    last_sent: Instant,
 }
 
 pub(crate) struct LinkConv {
@@ -352,10 +368,11 @@ pub(crate) struct LinkConv {
     joiner: Option<LinkJoiner>,
     hs1: Option<Vec<u8>>,
     last_hs1: Instant,
-    creating: HashMap<PeerTag, (LinkCreatorPending, String, RtcTx, Instant)>,
+    creating: HashMap<PeerTag, CreatingLink>,
     awaiting: HashMap<PeerTag, Awaiting>,
     joining: HashMap<PeerTag, (LinkJoinerReady, String, RtcTx, Instant)>,
     answered: HashSet<PeerTag>,
+    final_replies: HashMap<PeerTag, FinalLinkReply>,
     expires_ms: u64,
 }
 
@@ -796,6 +813,7 @@ impl Engine {
             awaiting: HashMap::new(),
             joining: HashMap::new(),
             answered: HashSet::new(),
+            final_replies: HashMap::new(),
             expires_ms,
         });
         let id = self.new_chat(chat);
@@ -844,27 +862,36 @@ impl Engine {
         let Some(c) = self.chats.get_mut(&id) else { return };
         let Some(l) = c.link.as_mut() else { return };
         let mut closed = Vec::new();
-        l.awaiting.retain(|_, a| {
+        let mut expired = Vec::new();
+        l.awaiting.retain(|tag, a| {
             let alive = a.since.elapsed() < PENDING_TIMEOUT;
-            if !alive && let Some(r) = a.rtc.take() {
-                closed.push(r);
+            if !alive {
+                expired.push(*tag);
+                if let Some(r) = a.rtc.take() {
+                    closed.push(r);
+                }
             }
             alive
         });
-        l.creating.retain(|_, (_, _, r, since)| {
+        l.creating.retain(|tag, a| {
+            let alive = a.since.elapsed() < PENDING_TIMEOUT;
+            if !alive {
+                expired.push(*tag);
+                closed.push(a.rtc.clone());
+            }
+            alive
+        });
+        l.joining.retain(|tag, (_, _, r, since)| {
             let alive = since.elapsed() < PENDING_TIMEOUT;
             if !alive {
+                expired.push(*tag);
                 closed.push(r.clone());
             }
             alive
         });
-        l.joining.retain(|_, (_, _, r, since)| {
-            let alive = since.elapsed() < PENDING_TIMEOUT;
-            if !alive {
-                closed.push(r.clone());
-            }
-            alive
-        });
+        for tag in expired {
+            l.answered.remove(&tag);
+        }
         for r in closed {
             let _ = r.send(RtcCmd::Close);
         }
@@ -874,9 +901,23 @@ impl Engine {
             return;
         }
         let resend = waiting && l.hs1.is_some() && l.last_hs1.elapsed() >= RESEND && !self.rdv.manual;
-        if resend {
-            let hs1 = l.hs1.clone().expect("checked");
+        let hs1 = resend.then(|| l.hs1.clone().expect("checked"));
+        // HS3 has no explicit response: retransmit its exact bytes within fresh
+        // envelopes until WebRTC connects or the pending window expires.
+        let mut replies = Vec::new();
+        l.final_replies.retain(|tag, reply| {
+            let alive = reply.since.elapsed() < PENDING_TIMEOUT && c.peers.get(tag).is_some_and(|peer| !peer.rtc_open);
+            if alive && !self.rdv.manual && reply.last_sent.elapsed() >= RESEND {
+                reply.last_sent = Instant::now();
+                replies.push((*tag, reply.hs3.clone()));
+            }
+            alive
+        });
+        if let Some(hs1) = hs1 {
             self.send_hs1(id, &hs1);
+        }
+        for (tag, hs3) in replies {
+            self.send_link(id, kind::HS3, &hs3, tag);
         }
     }
 
@@ -927,7 +968,16 @@ impl Engine {
     fn on_hs1(&mut self, chat: ChatId, from: PeerTag, hs1: &[u8], local: Option<LinkId>) {
         let Some(c) = self.chats.get(&chat) else { return };
         let Some(l) = c.link.as_ref() else { return };
-        if !Self::is_member(c) || l.answered.contains(&from) || c.peers.contains_key(&from) {
+        if !Self::is_member(c) || c.peers.contains_key(&from) {
+            return;
+        }
+        if let Some(a) = l.awaiting.get(&from) {
+            if a.hs1 == hs1 {
+                self.send_link(chat, kind::HS2, &a.hs2, from);
+            }
+            return;
+        }
+        if l.answered.contains(&from) {
             return;
         }
         let pending = l.creating.len() + l.awaiting.len();
@@ -958,6 +1008,7 @@ impl Engine {
         if local.is_some() {
             // A nearby link: no WebRTC, the session travels on it.
             let Ok((creator, hs2)) = state.write_hs2(&proto::hello(&self.cfg.name, None), &mut rng()) else {
+                l.answered.remove(&from);
                 return;
             };
             l.awaiting.insert(
@@ -967,13 +1018,24 @@ impl Engine {
                     name,
                     rtc: None,
                     since: Instant::now(),
+                    hs1: hs1.to_vec(),
+                    hs2: hs2.clone(),
                 },
             );
             self.send_link(chat, kind::HS2, &hs2, from);
             return;
         }
         let rtc = rtc::spawn((chat, from), opts, rtc_tx);
-        l.creating.insert(from, (state, name, rtc.clone(), Instant::now()));
+        l.creating.insert(
+            from,
+            CreatingLink {
+                state,
+                name,
+                rtc: rtc.clone(),
+                since: Instant::now(),
+                hs1: hs1.to_vec(),
+            },
+        );
         let (tx, rx) = oneshot::channel();
         let _ = rtc.send(RtcCmd::CreateOffer(tx));
         let internal = self.internal_tx.clone();
@@ -990,7 +1052,10 @@ impl Engine {
         let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) else {
             return;
         };
-        let Some((state, name, rtc, _)) = l.creating.remove(&from) else {
+        let Some(CreatingLink {
+            state, name, rtc, hs1, ..
+        }) = l.creating.remove(&from)
+        else {
             return;
         };
         let written = result.and_then(|offer| {
@@ -999,6 +1064,7 @@ impl Engine {
                 .map_err(|e| anyhow!("{e}"))
         });
         let Ok((creator, hs2)) = written else {
+            l.answered.remove(&from);
             let _ = rtc.send(RtcCmd::Close);
             return;
         };
@@ -1009,6 +1075,8 @@ impl Engine {
                 name,
                 rtc: Some(rtc),
                 since: Instant::now(),
+                hs1,
+                hs2: hs2.clone(),
             },
         );
         self.send_link(chat, kind::HS2, &hs2, from);
@@ -1024,6 +1092,9 @@ impl Engine {
             return;
         };
         let Ok((payload, est)) = a.creator.read_hs3(hs3) else {
+            if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
+                l.answered.remove(&from);
+            }
             if let Some(r) = a.rtc {
                 let _ = r.send(RtcCmd::Close);
             }
@@ -1084,7 +1155,9 @@ impl Engine {
                     });
                 });
             }
-            (None, None) => {}
+            (None, None) => {
+                l.answered.remove(&from);
+            }
         }
     }
 
@@ -1098,10 +1171,24 @@ impl Engine {
             return;
         };
         let Ok(answer) = result else {
+            if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
+                l.answered.remove(&from);
+            }
             let _ = rtc.send(RtcCmd::Close);
             return;
         };
         let (hs3, est) = ready.write_hs3(json!({"v": 1, "sdp": answer}).to_string().as_bytes());
+        if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
+            let now = Instant::now();
+            l.final_replies.insert(
+                from,
+                FinalLinkReply {
+                    hs3: hs3.clone(),
+                    since: now,
+                    last_sent: now,
+                },
+            );
+        }
         self.send_link(chat, kind::HS3, &hs3, from);
         let ch = self.link_channel(chat);
         self.add_peer(chat, from, &est, name, Some(rtc), ch, false);
@@ -1417,7 +1504,7 @@ impl Engine {
         let signals: Vec<ChannelId> = c.peers.values().map(|p| p.signal).collect();
         let link_ch = c.link.as_ref().map(|l| l.channel);
         if let Some(l) = c.link.as_mut() {
-            rtcs.extend(l.creating.drain().map(|(_, v)| v.2));
+            rtcs.extend(l.creating.drain().map(|(_, v)| v.rtc));
             rtcs.extend(l.awaiting.drain().filter_map(|(_, v)| v.rtc));
             rtcs.extend(l.joining.drain().map(|(_, v)| v.2));
         }

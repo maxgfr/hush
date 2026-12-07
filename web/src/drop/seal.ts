@@ -178,33 +178,37 @@ export async function uploadSegments(
   const running = new Set<Promise<void>>();
   let failure: unknown = null;
   let done = 0;
-  for (let i = 0; i < sealer.segmentCount; i++) {
-    if (signal?.aborted) throw new Error("cancelled");
-    if (failure) throw failure;
-    const data = await reader.read(sealer.segmentLength(i));
-    const ct = sealer.sealSegment(i, data);
-    // Sealing again must give the bytes the manifest names, or a nonce would be reused.
-    if (!equalBytes(hush().sha256(ct), manifest.segments.subarray(i * 32, i * 32 + 32)))
-      throw new Error("a file changed while it was being sent: start again");
-    const n = data.length;
-    const job = (async () => {
-      const results = await Promise.allSettled(
-        locator.servers.map((h) => put(h, ct, manifest.deleteKey)),
-      );
-      if (!results.some((r) => r.status === "fulfilled")) {
-        const why = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-        throw why?.reason ?? new Error("upload failed");
-      }
-      done += n;
-      progress(done, total);
-    })().catch((e) => {
-      failure = e;
-    });
-    running.add(job);
-    void job.finally(() => running.delete(job));
-    if (running.size >= PARALLEL) await Promise.race(running);
+  try {
+    for (let i = 0; i < sealer.segmentCount; i++) {
+      if (signal?.aborted) throw new Error("cancelled");
+      if (failure) throw failure;
+      const data = await reader.read(sealer.segmentLength(i));
+      const ct = sealer.sealSegment(i, data);
+      // Sealing again must give the bytes the manifest names, or a nonce would be reused.
+      if (!equalBytes(hush().sha256(ct), manifest.segments.subarray(i * 32, i * 32 + 32)))
+        throw new Error("a file changed while it was being sent: start again");
+      const n = data.length;
+      const job = (async () => {
+        const results = await Promise.allSettled(
+          locator.servers.map((h) => put(h, ct, manifest.deleteKey)),
+        );
+        if (!results.some((r) => r.status === "fulfilled")) {
+          const why = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+          throw why?.reason ?? new Error("upload failed");
+        }
+        done += n;
+        progress(done, total);
+      })().catch((e) => {
+        failure = e;
+      });
+      running.add(job);
+      void job.finally(() => running.delete(job));
+      if (running.size >= PARALLEL) await Promise.race(running);
+    }
+  } finally {
+    await Promise.all(running);
   }
-  await Promise.all(running);
+  if (signal?.aborted) throw new Error("cancelled");
   if (failure) throw failure;
   progress(total, total);
 }
@@ -311,7 +315,7 @@ export async function download(
   const count = opener.segmentCount;
   const segSize = hush().dropSegmentSize();
   const fetchOne = (i: number) =>
-    get(locator.servers, m.segments.subarray(i * 32, i * 32 + 32), segSize + 16, signal);
+    get(locator.servers, m.segments.subarray(i * 32, i * 32 + 32), segSize + 16, signal, 9);
   const ahead: Promise<Uint8Array>[] = [];
   for (let i = 0; i < Math.min(PARALLEL, count); i++) ahead.push(fetchOne(i));
   // Unhandled rejections of prefetched segments are handled when awaited.

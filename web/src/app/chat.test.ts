@@ -154,6 +154,25 @@ describe("files leave with their message", () => {
     expect(bob.sent.filter((s) => s.lane === Lane.FILE)).toEqual([]);
   });
 
+  test("a drop acknowledges an empty file only after its sink has saved it", async () => {
+    const chat = newChat();
+    const bob = fakePeer("bob");
+    const id = newId();
+    await chat.receive(bob.peer, {
+      ...offer(id),
+      size: 0,
+      sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    });
+    const file = chat.items.value[0]?.file;
+    if (!file) throw new Error("no file");
+    chat.download(file, true);
+    expect(file.state.value).toBe("done");
+    expect(bob.sent).toEqual([]);
+    await chat.acknowledgeFile(file);
+    expect(bob.sent).toHaveLength(1);
+    expect(new TextDecoder().decode(bob.sent[0]?.data)).toContain("file-end");
+  });
+
   test("a download is dropped when its offer is deleted", async () => {
     const chat = newChat();
     const bob = fakePeer("bob");

@@ -131,7 +131,7 @@ The Android and iOS apps run the same engine as the CLI, natively (no JavaScript
 - Received files that are not previewable images are handed over as opaque downloads, never rendered.
 - Test overrides in the address (`?relay=`) only work on `localhost`.
 - No referrer is sent.
-- The invitation fragment is removed from the address bar as soon as it is read.
+- The receiver removes the invitation fragment from the address bar as soon as it is read. An outgoing file drop deliberately displays its shareable fragment in the address bar until the sender leaves the sending screen (replacing, not adding, a history entry). A browser profile, URL copy or screenshot may therefore expose that capability.
   An opaque `#chat.<id>` route replaces it during a link conversation. The
   browser's tab-scoped sessionStorage holds the route, unused/group invitation
   or a private, 24-hour one-to-one resumption invitation. It contains no

@@ -51,7 +51,19 @@ const fr = {
   downloadAll: "Tout télécharger",
   dropSenderOnline: "L'expéditeur est en ligne : transfert direct",
   dropFromCopy: "Depuis la copie chiffrée",
-  dropWaitingSender: "En attente de l'expéditeur… Gardez cette page ouverte.",
+  dropWaitingSender: "Connexion à l’expéditeur… Gardez cette page ouverte.",
+  dropSlow:
+    "La connexion prend plus de temps que prévu. Vérifiez que l’expéditeur a toujours sa page ouverte ; nous réessayons.",
+  dropNoDirect:
+    "Impossible d’établir une connexion directe pour le moment. Essayez un autre réseau ou demandez un lien avec copie chiffrée.",
+  dropTaken: "Ce lien direct est déjà utilisé par un autre destinataire.",
+  retryCopy:
+    "Le transfert direct a été interrompu. Téléchargez de nouveau depuis la copie chiffrée.",
+  dropPreparing: "L’expéditeur prépare la liste des fichiers…",
+  dropCopyUnavailable:
+    "La copie chiffrée est indisponible. Gardez cette page ouverte pour un transfert direct.",
+  dropDeleteFailed: "La suppression n’a pas été confirmée par tous les serveurs. Réessayez.",
+  dropDirectOnly: "Lien direct à usage unique",
   saving: "Téléchargement… {p} %",
   savedVerified: "Enregistré, chaque octet vérifié",
   dropDeletedNote: "Lien à usage unique : la copie a été supprimée des serveurs.",
@@ -116,7 +128,17 @@ const en: Record<DropKey, string> = {
   downloadAll: "Download all",
   dropSenderOnline: "The sender is online: direct transfer",
   dropFromCopy: "From the sealed copy",
-  dropWaitingSender: "Waiting for the sender… Keep this page open.",
+  dropWaitingSender: "Connecting to the sender… Keep this page open.",
+  dropSlow:
+    "Connecting is taking longer than expected. Check that the sender’s page is still open; we are retrying.",
+  dropNoDirect:
+    "A direct connection could not be established yet. Try another network or ask for a link with an encrypted copy.",
+  dropTaken: "This direct link is already in use by another recipient.",
+  retryCopy: "The direct transfer was interrupted. Download again from the sealed copy.",
+  dropPreparing: "The sender is preparing the file list…",
+  dropCopyUnavailable: "The sealed copy is unavailable. Keep this page open for a direct transfer.",
+  dropDeleteFailed: "Not all servers confirmed deletion. Try again.",
+  dropDirectOnly: "Single-use direct link",
   saving: "Downloading… {p}%",
   savedVerified: "Saved, every byte verified",
   dropDeletedNote: "One-time link: the copy was deleted from the servers.",

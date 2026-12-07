@@ -50,6 +50,10 @@ export class RtcLink {
       dc.bufferedAmountLowThreshold = LOW_WATER;
       dc.onopen = () => this.checkOpen();
       dc.onclose = () => this.close();
+      dc.onerror = (e) => {
+        e.preventDefault();
+        this.close();
+      };
       dc.onmessage = (ev: MessageEvent) => {
         if (ev.data instanceof ArrayBuffer) this.events.onFrame(id, new Uint8Array(ev.data));
       };
@@ -130,7 +134,13 @@ export class RtcLink {
         );
       });
     }
-    dc.send(frame as Uint8Array<ArrayBuffer>);
+    if (dc.readyState !== "open" || this.closed) throw new Error("channel closed");
+    try {
+      dc.send(frame as Uint8Array<ArrayBuffer>);
+    } catch (e) {
+      this.close();
+      throw e;
+    }
   }
 
   close(): void {

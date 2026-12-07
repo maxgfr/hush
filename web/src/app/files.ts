@@ -92,7 +92,10 @@ export class Download {
   private received = 0;
   private next = 0;
 
-  constructor(readonly item: FileItem) {
+  constructor(
+    readonly item: FileItem,
+    readonly acknowledge = true,
+  ) {
     item.state.value = "downloading";
   }
 
@@ -139,5 +142,5 @@ export const fileOffer = (item: FileItem, ts: number, ttl?: number) =>
     mime: item.mime,
     sha256: item.sha256,
     ...(ttl ? { ttl } : {}),
-    ...(item.path?.includes("/") ? { path: item.path } : {}),
+    ...(item.path ? { path: item.path } : {}),
   });

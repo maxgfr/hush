@@ -217,9 +217,7 @@ export abstract class Chat {
       if (!dl?.add(c.index, c.data)) return;
       this.downloads.delete(key);
       // Tell the sender it arrived intact (the CLI's `hush send` exits on it).
-      if (dl.item.state.value === "done") {
-        void peer.send(Lane.CHAT, encodeJson({ t: "file-end", id: c.id })).catch(() => {});
-      }
+      if (dl.item.state.value === "done" && dl.acknowledge) void this.acknowledgeFile(dl.item);
     }
   }
 
@@ -316,7 +314,9 @@ export abstract class Chat {
         this.streaming.add(key);
         // Stops if the file goes meanwhile (deleted, expired, conversation ended).
         await streamFile(file, m.id, peer, () => this.outgoing.get(m.id) === file)
-          .catch(() => {})
+          .catch(() =>
+            peer.send(Lane.CHAT, encodeJson({ t: "file-cancel", id: m.id })).catch(() => {}),
+          )
           .finally(() => this.streaming.delete(key));
         break;
       }
@@ -478,8 +478,12 @@ export abstract class Chat {
   }
 
   /** Replaces the list, letting go of the oldest items beyond `MAX_ITEMS`. */
+  protected get itemLimit(): number {
+    return MAX_ITEMS;
+  }
+
   protected setItems(items: ChatItem[]): void {
-    const over = items.length - MAX_ITEMS;
+    const over = items.length - this.itemLimit;
     if (over > 0) for (const i of items.splice(0, over)) this.forget(i);
     this.items.value = items;
   }
@@ -587,21 +591,32 @@ export abstract class Chat {
     await Promise.all(this.live().map((p) => p.send(Lane.CHAT, offer).catch(() => {})));
   }
 
-  download(item: FileItem): void {
+  download(item: FileItem, directOnly = false): void {
     const peer = item.owner;
     if (!peer || item.state.value === "downloading" || item.state.value === "done") return;
     if (!peer.rtc?.isOpen) {
+      if (directOnly) {
+        item.state.value = "failed";
+        return;
+      }
       if (peer.state.value === "relay") this.askSealed(item);
       else this.wanted.add(item);
       return;
     }
-    const dl = new Download(item);
+    const dl = new Download(item, !directOnly);
     if (item.size === 0) {
       dl.add(0, new Uint8Array(0));
+      if (dl.item.state.value === "done" && dl.acknowledge) void this.acknowledgeFile(item);
       return;
     }
     this.downloads.set(`${toHex(peer.tag)}/${item.id}`, dl);
     void peer.send(Lane.CHAT, encodeJson({ t: "file-get", id: item.id })).catch(() => dl.fail());
+  }
+
+  /** A drop calls this only once its complete verified archive/file has been saved. */
+  async acknowledgeFile(item: FileItem): Promise<void> {
+    if (item.owner && item.state.value === "done")
+      await item.owner.send(Lane.CHAT, encodeJson({ t: "file-end", id: item.id })).catch(() => {});
   }
 
   /** No direct path to the peer who offered it: ask for a sealed copy on blob servers. */

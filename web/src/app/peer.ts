@@ -129,7 +129,7 @@ export class PeerConn {
         // The link just dropped: fall through to the relays.
       }
     }
-    if (lane === Lane.FILE) return;
+    if (lane === Lane.FILE) throw new Error("direct link closed");
     this.rendezvous.send(this.signal, Kind.SESSION, frame);
   }
 

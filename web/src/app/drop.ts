@@ -33,7 +33,7 @@ import {
   uploadHeader,
   uploadSegments,
 } from "../drop/seal";
-import { fromB64u, fromHex } from "../lib/bytes";
+import { equalBytes, fromB64u, fromHex } from "../lib/bytes";
 import type { Chat } from "./chat";
 import { Conversation } from "./conversation";
 import type { FileItem } from "./files";
@@ -54,7 +54,13 @@ export interface SendOptions {
   target: DropTarget;
 }
 
-const base = () => location.href.split("#")[0]?.split("?")[0] ?? "";
+/** The capability goes in the fragment, never the path or query sent to a server. */
+const shareUrl = (fragment: string) => {
+  const url = new URL(location.href);
+  url.search = "";
+  url.hash = fragment;
+  return url.href;
+};
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class OutgoingDrop {
@@ -67,6 +73,8 @@ export class OutgoingDrop {
   readonly servers = signal<string[]>([]);
   /** The sealed copy was deleted from the servers (asked for, or a one-time drop delivered). */
   readonly copyDeleted = signal(false);
+  readonly copyUnavailable = signal(false);
+  readonly deleteFailed = signal(false);
   readonly expiresMs: number;
   readonly total: number;
   /** Only the people it is sealed to can open it (no link secret). */
@@ -75,6 +83,8 @@ export class OutgoingDrop {
   private prepared: Prepared | null = null;
   private locator: Locator | null = null;
   private readonly abort = new AbortController();
+  private upload: Promise<void> | null = null;
+  private deletion: Promise<boolean> | null = null;
   private stops: (() => void)[] = [];
 
   constructor(
@@ -91,7 +101,13 @@ export class OutgoingDrop {
       if (this.opts.target.kind === "people") await this.startSealed(this.opts.target);
       else await this.startLink();
     } catch (e) {
-      if (this.phase.value === "cancelled") return;
+      if (this.phase.value === "cancelled" || this.abort.signal.aborted) {
+        if (this.phase.value === "uploading") {
+          this.copyUnavailable.value = true;
+          this.phase.value = "ready";
+        }
+        return;
+      }
       this.error.value = message(e);
       this.phase.value = "failed";
     }
@@ -110,25 +126,52 @@ export class OutgoingDrop {
         this.opts.once,
         (d, t) => (this.progress.value = t ? d / t : 1),
       );
-      this.locator = await uploadHeader(this.prepared, servers);
-      this.servers.value = this.locator.servers;
-      fragment = core.dropLinkWithLocator(fragment, this.locator.header, this.locator.servers);
+      if (this.abort.signal.aborted) {
+        this.prepared.sealer.free();
+        this.prepared = null;
+        return;
+      }
+      try {
+        this.locator = await uploadHeader(this.prepared, servers);
+      } catch {
+        // A storage outage must not prevent two online devices from sharing files.
+        // This remains an authenticated PQBox session, never a plaintext upload.
+        this.prepared.sealer.free();
+        this.prepared = null;
+        this.copyUnavailable.value = true;
+      }
+      if (this.locator) {
+        this.servers.value = this.locator.servers;
+        fragment = core.dropLinkWithLocator(fragment, this.locator.header, this.locator.servers);
+      }
     }
-    if (this.phase.value === "cancelled") return;
+    if (this.phase.value === "cancelled" || this.abort.signal.aborted) {
+      await this.deleteCopy();
+      return;
+    }
     this.host(fragment, pass);
-    this.url.value = `${base()}#${fragment}`;
+    this.url.value = shareUrl(fragment);
     if (!this.prepared || !this.locator) {
       this.phase.value = "ready";
       return;
     }
     this.phase.value = "uploading";
     this.progress.value = 0;
-    await uploadSegments(
+    this.upload = uploadSegments(
       this.prepared,
       this.locator,
       (d, t) => (this.progress.value = t ? d / t : 1),
       this.abort.signal,
     );
+    try {
+      await this.upload;
+    } catch (e) {
+      if (this.abort.signal.aborted) throw e;
+      this.copyUnavailable.value = true;
+      // The already shared link remains valid for direct transfer. Remove the
+      // incomplete copy so recipients do not mistake it for a complete one.
+      void this.deleteCopy();
+    }
     if (this.phase.value === "uploading") this.phase.value = "ready";
   }
 
@@ -155,17 +198,27 @@ export class OutgoingDrop {
         this.progress.value = t ? d / t : 1;
       },
     );
+    if (this.abort.signal.aborted) {
+      this.prepared.sealer.free();
+      this.prepared = null;
+      return;
+    }
     this.locator = await uploadHeader(this.prepared, servers);
+    if (this.phase.value === "cancelled" || this.abort.signal.aborted) {
+      await this.deleteCopy();
+      return;
+    }
     this.servers.value = this.locator.servers;
     this.phase.value = "uploading";
     this.progress.value = 0;
-    await uploadSegments(
+    this.upload = uploadSegments(
       this.prepared,
       this.locator,
       (d, t) => (this.progress.value = t ? d / t : 1),
       this.abort.signal,
     );
-    this.url.value = `${base()}#${core.sealedFragment(this.locator.header, this.locator.servers)}`;
+    await this.upload;
+    this.url.value = shareUrl(core.sealedFragment(this.locator.header, this.locator.servers));
     this.phase.value = "ready";
   }
 
@@ -174,6 +227,7 @@ export class OutgoingDrop {
     const conv = Conversation.host(rendezvous(), fragment, {
       ...(passphrase ? { passphrase } : {}),
       name: myName,
+      dropCount: this.entries.length,
     });
     this.conv = conv;
     let offered = false;
@@ -182,7 +236,12 @@ export class OutgoingDrop {
         if (offered || conv.peers.value.length === 0) return;
         offered = true;
         this.peer.value = "sending";
-        for (const e of this.entries) void conv.sendFile(e.file, e.path);
+        void (async () => {
+          for (const e of this.entries) await conv.sendFile(e.file, e.path);
+        })().catch((e) => {
+          this.error.value = message(e);
+          this.phase.value = "failed";
+        });
       }),
       effect(() => {
         const mine = conv.items.value.flatMap((i) => (i.from === null && i.file ? [i.file] : []));
@@ -197,20 +256,39 @@ export class OutgoingDrop {
 
   /** Stops the upload and deletes what is on the servers. */
   async deleteCopy(): Promise<boolean> {
+    if (this.deletion) return this.deletion;
     this.abort.abort();
-    if (!this.prepared || !this.locator) return true;
-    const manifest = { ...this.prepared.manifest, total: this.total };
-    this.prepared = null;
-    const all = await deleteDrop(manifest, this.locator).catch(() => false);
-    this.copyDeleted.value = true;
-    return all;
+    this.deleteFailed.value = false;
+    if (!this.prepared || !this.locator) {
+      if (this.phase.value === "sealing") this.phase.value = "cancelled";
+      return true;
+    }
+    const prepared = this.prepared;
+    const locator = this.locator;
+    this.deletion = (async () => {
+      await this.upload?.catch(() => {});
+      const all = await deleteDrop({ ...prepared.manifest, total: this.total }, locator).catch(
+        () => false,
+      );
+      this.copyDeleted.value = all;
+      this.deleteFailed.value = !all;
+      this.copyUnavailable.value = true;
+      if (all) {
+        prepared.sealer.free();
+        this.prepared = null;
+      }
+      return all;
+    })();
+    const result = await this.deletion;
+    this.deletion = null;
+    return result;
   }
 
   /** Cancels everything: the upload, the copy on the servers, the open link. */
   async cancel(): Promise<void> {
     this.phase.value = "cancelled";
-    await this.deleteCopy();
     this.close();
+    await this.deleteCopy();
   }
 
   close(): void {
@@ -235,6 +313,9 @@ export class IncomingDrop {
   readonly sender = signal<string | null>(null);
   /** The sender answered the link, and a direct path is open. */
   readonly online = signal(false);
+  readonly expectedFiles = signal<number | null>(null);
+  readonly waitingTooLong = signal(false);
+  readonly noDirect = signal(false);
   readonly source = signal<"p2p" | "copy" | null>(null);
   readonly progress = signal(0);
   readonly error = signal<string | null>(null);
@@ -242,6 +323,9 @@ export class IncomingDrop {
   readonly offers = signal<FileItem[]>([]);
   readonly deleted = signal(false);
   private opener: DropOpener | null = null;
+  private preferCopy = false;
+  private readonly abort = new AbortController();
+  private closed = false;
   private conv: Conversation | null = null;
   private stops: (() => void)[] = [];
 
@@ -269,7 +353,7 @@ export class IncomingDrop {
     d.join(info.fragment, pass);
     if (locator)
       void d.openCopy((header) => core.dropOpenLink(header, info.fragment, pass, Date.now()));
-    else d.state.value = "ready";
+    else if (d.state.value === "opening") d.state.value = "ready";
     return d;
   }
 
@@ -300,14 +384,21 @@ export class IncomingDrop {
     try {
       let header: Uint8Array;
       try {
-        header = await fetchHeader(this.locator);
+        header = await fetchHeader(this.locator, this.abort.signal);
       } catch {
         throw new Error("dropGone");
       }
-      this.opener = await open(header);
+      const opener = await open(header);
+      if (this.closed) {
+        opener.free();
+        return;
+      }
+      this.opener = opener;
       this.manifest.value = readManifest(this.opener);
+      this.error.value = null;
       if (this.state.value === "opening") this.state.value = "ready";
     } catch (e) {
+      if (this.closed) return;
       const m = message(e);
       const sealed = !this.conv;
       this.error.value =
@@ -335,13 +426,29 @@ export class IncomingDrop {
         name: myName,
       });
     } catch {
+      this.error.value = "senderGone";
+      if (!this.locator) this.state.value = "failed";
       return;
     }
     this.conv = conv;
+    const timeout = setTimeout(() => (this.waitingTooLong.value = true), 30_000);
+    this.stops.push(() => clearTimeout(timeout));
     this.stops.push(
       effect(() => {
         this.offers.value = conv.items.value.flatMap((i) => (i.from && i.file ? [i.file] : []));
         this.online.value = conv.peers.value.some((p) => p.state.value === "direct");
+        this.noDirect.value = conv.peers.value.some((p) => p.state.value === "relay");
+        this.expectedFiles.value = conv.expectedFiles.value;
+        const status = conv.status.value;
+        if (
+          !this.locator &&
+          this.state.peek() !== "done" &&
+          (status === "taken" || status === "expired" || status === "left")
+        ) {
+          this.error.value =
+            status === "expired" ? "dropExpired" : status === "taken" ? "dropTaken" : "senderGone";
+          this.state.value = "failed";
+        }
       }),
     );
   }
@@ -350,6 +457,8 @@ export class IncomingDrop {
   files(): IncomingFile[] {
     const m = this.manifest.value;
     if (m) return m.files.map((f) => ({ path: f.path, size: f.size, mime: f.mime }));
+    if (this.expectedFiles.value !== null && this.offers.value.length !== this.expectedFiles.value)
+      return [];
     return this.offers.value.map((f) => ({ path: f.path ?? f.name, size: f.size, mime: f.mime }));
   }
 
@@ -363,21 +472,40 @@ export class IncomingDrop {
       await new Promise((r) => setTimeout(r, 100));
   }
 
-  private p2pReady(): boolean {
-    const want = this.manifest.value?.files.length ?? this.offers.value.length;
-    const total = this.files().reduce((n, f) => n + f.size, 0);
+  /** Match the authenticated copy's metadata, including order and hashes. */
+  private peerOffers(): FileItem[] | null {
+    const offers = this.offers.value;
+    const m = this.manifest.value;
+    if (!this.online.value || this.preferCopy || !offers.length) return null;
+    if (!m) {
+      return this.expectedFiles.value === null || offers.length === this.expectedFiles.value
+        ? offers
+        : null;
+    }
+    if (m.total > P2P_MAX || offers.length !== m.files.length) return null;
+    const byPath = new Map(offers.map((f) => [f.path ?? f.name, f]));
+    const sorted: FileItem[] = [];
+    for (const f of m.files) {
+      const item = byPath.get(f.path);
+      if (!item || item.size !== f.size || !equalBytes(fromHex(item.sha256), f.sha256)) return null;
+      sorted.push(item);
+    }
+    return sorted;
+  }
+
+  canSave(): boolean {
     return (
-      this.online.value &&
-      want > 0 &&
-      this.offers.value.length >= want &&
-      (!this.opener || total <= P2P_MAX)
+      this.state.value !== "opening" &&
+      this.files().length > 0 &&
+      (!!this.manifest.value || this.online.value)
     );
   }
 
   /** Saves everything (call it from the click: it may open a save dialog). */
   async save(): Promise<void> {
     const files = this.files();
-    if (files.length === 0 || this.state.value === "downloading") return;
+    if (!this.canSave() || this.state.value === "downloading" || this.state.value === "done")
+      return;
     const m = this.manifest.value;
     const total = files.reduce((n, f) => n + f.size, 0);
     const infos = m
@@ -389,19 +517,21 @@ export class IncomingDrop {
           sha256: fromHex(f.sha256),
         }));
     let sink: Awaited<ReturnType<typeof openSink>>;
+    this.state.value = "downloading";
     try {
       sink = await openSink({ files: infos, total });
     } catch {
+      this.state.value = "ready";
       return;
     }
-    this.state.value = "downloading";
     this.progress.value = 0;
     this.error.value = null;
     try {
       await this.offersFromSender();
-      if (this.conv && this.p2pReady()) {
+      const offers = this.peerOffers();
+      if (this.conv && offers) {
         this.source.value = "p2p";
-        await this.viaPeer(this.conv, sink, total);
+        await this.viaPeer(this.conv, offers, sink, total);
       } else if (this.opener && this.locator) {
         this.source.value = "copy";
         await download(
@@ -409,6 +539,7 @@ export class IncomingDrop {
           this.locator,
           sink,
           (d, t) => (this.progress.value = t ? d / t : 1),
+          this.abort.signal,
         );
       } else {
         throw new Error("senderGone");
@@ -420,7 +551,13 @@ export class IncomingDrop {
         this.deleted.value = await deleteDrop(m, this.locator).catch(() => false);
     } catch (e) {
       await sink.abort(message(e)).catch(() => {});
-      this.error.value = message(e) === "senderGone" ? "senderGone" : "downloadFailed";
+      if (this.source.value === "p2p" && this.opener) this.preferCopy = true;
+      this.source.value = null;
+      this.error.value = this.preferCopy
+        ? "retryCopy"
+        : message(e) === "senderGone"
+          ? "senderGone"
+          : "downloadFailed";
       this.state.value = "failed";
     }
   }
@@ -428,26 +565,44 @@ export class IncomingDrop {
   /** Peer to peer, one file after the other, in the manifest's order. */
   private async viaPeer(
     conv: Chat,
+    offers: FileItem[],
     sink: Awaited<ReturnType<typeof openSink>>,
     total: number,
   ): Promise<void> {
-    const offers = [...this.offers.value];
     let before = 0;
     for (const [i, item] of offers.entries()) {
-      conv.download(item);
+      conv.download(item, true);
       await new Promise<void>((resolve, reject) => {
+        let last = item.progress.value;
+        let lastAt = Date.now();
+        let settled = false;
+        const finish = (error?: Error) => {
+          if (settled) return;
+          settled = true;
+          clearInterval(timer);
+          stop();
+          if (error) reject(error);
+          else resolve();
+        };
+        const timer = setInterval(() => {
+          if (this.closed || !this.online.value || Date.now() - lastAt > 30_000)
+            finish(new Error("senderGone"));
+        }, 500);
         const stop = effect(() => {
           const s = item.state.value;
-          this.progress.value = total ? (before + item.progress.value * item.size) / total : 1;
+          const progress = item.progress.value;
+          if (progress !== last) {
+            last = progress;
+            lastAt = Date.now();
+          }
+          this.progress.value = total ? (before + progress * item.size) / total : 1;
           if (s === "done")
             queueMicrotask(() => {
-              stop();
-              resolve();
+              finish();
             });
           if (s === "failed")
             queueMicrotask(() => {
-              stop();
-              reject(new Error("p2p"));
+              finish(new Error("p2p"));
             });
         });
       });
@@ -469,9 +624,12 @@ export class IncomingDrop {
       before += item.size;
     }
     await sink.close();
+    await Promise.all(offers.map((item) => conv.acknowledgeFile(item)));
   }
 
   close(): void {
+    this.closed = true;
+    this.abort.abort();
     for (const s of this.stops) s();
     this.stops = [];
     this.conv?.end();

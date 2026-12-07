@@ -12,6 +12,8 @@ export interface HelloPayload {
   v: 1;
   name?: string;
   sdp?: string;
+  /** Number of files in a web drop, authenticated by the link handshake. */
+  dropCount?: number;
   /** Contact requests carry the requester's bundle (base64url). */
   bundle?: string;
   note?: string;
@@ -118,6 +120,8 @@ export function decodeHello(data: Uint8Array): HelloPayload | null {
   if (isStr(o.sdp, 64_000)) out.sdp = o.sdp;
   if (isStr(o.bundle, MAX_BUNDLE_B64)) out.bundle = o.bundle;
   if (isStr(o.note, 280)) out.note = o.note;
+  if (isNum(o.dropCount) && Number.isInteger(o.dropCount) && o.dropCount > 0 && o.dropCount <= 4096)
+    out.dropCount = o.dropCount;
   return out;
 }
 

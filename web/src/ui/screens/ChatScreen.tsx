@@ -423,3 +423,9 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
     </main>
   );
 }
+
+/** The chat UI is only loaded when a conversation is opened. */
+export function CurrentChatScreen(): JSX.Element {
+  const v = view.value;
+  return v.name === "chat" ? <ChatScreen chat={v.chat} /> : <main class="page center" />;
+}

@@ -170,3 +170,232 @@ test("downloaded once directly, the copy still serves the next person after the 
   expect(sha(readFileSync(await (await second).path()))).toBe(sha(data));
   await close(carol);
 });
+
+test("a peer-only link recovers when the first handshake reply is lost", async ({ browser }) => {
+  const alice = await person(browser, "Alice", { blossomOn: false });
+  const bob = await person(browser, "Bob", { blossomOn: false });
+  let dropped = false;
+  await alice.page.routeWebSocket("**/relay", (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => {
+      if (!dropped && typeof msg === "string" && JSON.parse(msg)[0] === "EVENT") {
+        dropped = true;
+        return;
+      }
+      server.send(msg);
+    });
+  });
+  await open(alice);
+  await alice.page.getByTestId("home-send-files").click();
+  const data = Buffer.from("hello from the sender");
+  await alice.page.getByTestId("drop-files").setInputFiles({
+    name: "retry.txt",
+    mimeType: "text/plain",
+    buffer: data,
+  });
+  await alice.page.getByTestId("drop-send").click();
+  const link = (await alice.page.getByTestId("drop-link").textContent()) ?? "";
+  expect(new URL(link).hash).toMatch(/^#3\.d\./);
+  await bob.page.goto(link);
+  await expect(bob.page.getByText("retry.txt")).toBeVisible({ timeout: 25_000 });
+  expect(dropped).toBe(true);
+  const download = bob.page.waitForEvent("download");
+  await bob.page.getByTestId("drop-download").click();
+  expect(readFileSync(await (await download).path())).toEqual(data);
+  await expect(alice.page.getByText("Delivered directly")).toBeVisible();
+  await close(alice, bob);
+});
+
+test("peer-only transfer resumes after a lost final handshake message and saves every file", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice", { blossomOn: false });
+  const bob = await person(browser, "Bob", { blossomOn: false });
+  let events = 0;
+  await bob.page.routeWebSocket("**/relay", (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => {
+      if (typeof msg === "string" && JSON.parse(msg)[0] === "EVENT" && ++events === 2) return;
+      server.send(msg);
+    });
+  });
+  await open(alice);
+  await alice.page.getByTestId("home-send-files").click();
+  const big = Buffer.alloc(2 * 1024 * 1024, 29);
+  const longName = `${"a".repeat(90)}.txt`;
+  await alice.page.getByTestId("drop-files").setInputFiles([
+    { name: "empty.txt", mimeType: "text/plain", buffer: Buffer.alloc(0) },
+    { name: longName, mimeType: "application/octet-stream", buffer: big },
+    { name: "last.txt", mimeType: "text/plain", buffer: Buffer.from("last") },
+  ]);
+  await alice.page.getByTestId("drop-send").click();
+  const link = (await alice.page.getByTestId("drop-link").textContent()) ?? "";
+  await bob.page.goto(link);
+  await expect(bob.page.getByTestId("drop-files-list").locator("li")).toHaveCount(3, {
+    timeout: 30_000,
+  });
+  const download = bob.page.waitForEvent("download");
+  await bob.page.getByTestId("drop-download").click();
+  const entries = unzip(readFileSync(await (await download).path()));
+  expect(entries.map((e) => e.name)).toEqual(["empty.txt", longName, "last.txt"]);
+  expect(entries[0]?.data.length).toBe(0);
+  expect(sha(entries[1]?.data as Buffer)).toBe(sha(big));
+  expect(entries[2]?.data.toString()).toBe("last");
+  await expect(alice.page.getByText("Delivered directly")).toBeVisible();
+  await close(alice, bob);
+});
+
+test("the copied URL contains its secret fragment and downloads an encrypted copy during upload", async ({
+  browser,
+  browserName,
+}) => {
+  const alice = await person(browser, "Alice", { relayOnly: true });
+  const bob = await person(browser, "Bob", { relayOnly: true });
+  if (browserName === "chromium")
+    await alice.ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
+  await open(alice);
+  await alice.page.getByTestId("home-send-files").click();
+  const filename = "private-test-filename.txt";
+  const data = Buffer.from("private-test-content-123456789".repeat(20_000));
+  const encrypted: Buffer[] = [];
+  await alice.page.route("**/upload", async (route) => {
+    const body = route.request().postDataBuffer();
+    if (body) encrypted.push(body);
+    // The header is available first. The first segment is still uploading.
+    if (encrypted.length > 1) await new Promise((r) => setTimeout(r, 5000));
+    await route.continue();
+  });
+  await alice.page.getByTestId("drop-files").setInputFiles({
+    name: filename,
+    mimeType: "text/plain",
+    buffer: data,
+  });
+  await alice.page.getByTestId("drop-send").click();
+  const link = (await alice.page.getByTestId("drop-link").textContent()) ?? "";
+  if (browserName === "chromium") {
+    await alice.page.getByRole("button", { name: "Copy", exact: true }).click();
+    expect(await alice.page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+  }
+  expect(new URL(link).hash).toMatch(/^#3\.d\.[A-Za-z0-9_-]{43}\./);
+  await bob.page.goto(link);
+  await expect(bob.page.getByText(filename)).toBeVisible();
+  const download = bob.page.waitForEvent("download");
+  await bob.page.getByTestId("drop-download").click();
+  expect(sha(readFileSync(await (await download).path()))).toBe(sha(data));
+  await expect(bob.page.getByTestId("drop-saved")).toBeVisible();
+  await expect(alice.page.getByTestId("drop-ready")).toBeVisible();
+  expect(encrypted.length).toBeGreaterThan(1);
+  for (const bytes of encrypted) {
+    expect(bytes.includes(Buffer.from(filename))).toBe(false);
+    expect(bytes.includes(Buffer.from("private-test-content-123456789"))).toBe(false);
+  }
+  await close(alice, bob);
+});
+
+test("a storage outage produces a usable direct-only link rather than an unusable share", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice");
+  const bob = await person(browser, "Bob");
+  await open(alice);
+  await alice.page.route("**/upload", (route) => route.fulfill({ status: 503 }));
+  await alice.page.getByTestId("home-send-files").click();
+  const data = Buffer.from("offline storage, online peers");
+  await alice.page.getByTestId("drop-files").setInputFiles({
+    name: "direct-fallback.txt",
+    mimeType: "text/plain",
+    buffer: data,
+  });
+  await alice.page.getByTestId("drop-send").click();
+  await expect(alice.page.getByText("The sealed copy is unavailable.")).toBeVisible();
+  const link = (await alice.page.getByTestId("drop-link").textContent()) ?? "";
+  expect(new URL(link).hash).toMatch(/^#3\.d\.[A-Za-z0-9_-]{43}\.[a-z0-9]+$/);
+  await expect(alice.page.getByTestId("drop-ready")).toHaveCount(0);
+  await bob.page.goto(link);
+  await expect(bob.page.getByText("direct-fallback.txt")).toBeVisible();
+  const download = bob.page.waitForEvent("download");
+  await bob.page.getByTestId("drop-download").click();
+  expect(readFileSync(await (await download).path())).toEqual(data);
+  await close(alice, bob);
+});
+
+test("an interrupted direct download retries from the encrypted copy", async ({
+  browser,
+  browserName,
+}) => {
+  const alice = await person(browser, "Alice");
+  const bob = await person(browser, "Bob");
+  await bob.ctx.addInitScript(() => {
+    const create = RTCPeerConnection.prototype.createDataChannel;
+    RTCPeerConnection.prototype.createDataChannel = function (label, options) {
+      const channel = create.call(this, label, options);
+      if (label === "file") channel.addEventListener("message", () => this.close(), { once: true });
+      return channel;
+    };
+  });
+  await open(alice);
+  await alice.page.getByTestId("home-send-files").click();
+  const data = Buffer.alloc(5 * 1024 * 1024, 91);
+  await alice.page.getByTestId("drop-files").setInputFiles({
+    name: "interrupted.bin",
+    mimeType: "application/octet-stream",
+    buffer: data,
+  });
+  await alice.page.getByTestId("drop-send").click();
+  await expect(alice.page.getByTestId("drop-ready")).toBeVisible();
+  const link = (await alice.page.getByTestId("drop-link").textContent()) ?? "";
+  await bob.page.goto(link);
+  await expect(bob.page.getByText("The sender is online: direct transfer")).toBeVisible();
+  await bob.page.getByTestId("drop-download").click();
+  await expect(bob.page.getByText("The direct transfer was interrupted.")).toBeVisible();
+  const download = bob.page.waitForEvent("download");
+  await bob.page.getByTestId("drop-download").click();
+  expect(sha(readFileSync(await (await download).path()))).toBe(sha(data));
+  await expect(bob.page.getByTestId("drop-saved")).toBeVisible();
+  // WebKit reports a native RTC diagnostic even when the JS send rejection
+  // has been caught. The test deliberately tears down the channel mid-write.
+  if (browserName === "webkit") {
+    for (let i = alice.errors.length - 1; i >= 0; i--)
+      if (alice.errors[i] === "Error sending binary data through RTCDataChannel.")
+        alice.errors.splice(i, 1);
+  }
+  await close(alice, bob);
+});
+
+test("the sender's address bar is the share link without joining its own drop", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice", { blossomOn: false });
+  const bob = await person(browser, "Bob", { blossomOn: false });
+  await open(alice);
+  await alice.page.getByTestId("home-send-files").click();
+  const data = Buffer.from("shared from the actual address bar");
+  await alice.page.getByTestId("drop-files").setInputFiles({
+    name: "address.txt",
+    mimeType: "text/plain",
+    buffer: data,
+  });
+  await alice.page.getByTestId("drop-send").click();
+  const link = (await alice.page.getByTestId("drop-link").textContent()) ?? "";
+  const hash = new URL(link).hash;
+  expect(hash).toMatch(/^#3\.d\./);
+  await expect.poll(() => new URL(alice.page.url()).hash).toBe(hash);
+  await expect(alice.page.getByTestId("drop-receive")).toHaveCount(0);
+
+  // Navigating elsewhere removes the capability; returning displays the live drop again.
+  await alice.page.getByRole("button", { name: "Back" }).click();
+  await expect.poll(() => new URL(alice.page.url()).hash).toBe("");
+  await alice.page.getByTestId("home-send-files").click();
+  await expect.poll(() => new URL(alice.page.url()).hash).toBe(hash);
+
+  // Use the actual browser URL, not the text in the share card.
+  await bob.page.goto(alice.page.url());
+  await expect(bob.page.getByText("address.txt")).toBeVisible();
+  const download = bob.page.waitForEvent("download");
+  await bob.page.getByTestId("drop-download").click();
+  expect(readFileSync(await (await download).path())).toEqual(data);
+  await expect(alice.page.getByText("Delivered directly")).toBeVisible();
+  await alice.page.getByRole("button", { name: "Send more files" }).click();
+  await expect.poll(() => new URL(alice.page.url()).hash).toBe("");
+  await close(alice, bob);
+});

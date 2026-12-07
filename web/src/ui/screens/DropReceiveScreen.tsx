@@ -29,7 +29,17 @@ export function DropReceiveScreen(): JSX.Element {
   const error = drop.error.value;
   const pct = Math.round(drop.progress.value * 100);
   // A drop without its copy (or not opened yet) can still come from the sender directly.
-  const waiting = files.length === 0 && state !== "failed";
+  const waiting = files.length === 0 && state !== "failed" && state !== "done";
+  const connecting = !m && !drop.online.value;
+  const waitMessage = drop.noDirect.value
+    ? "dropNoDirect"
+    : drop.online.value
+      ? "dropPreparing"
+      : drop.waitingTooLong.value
+        ? "dropSlow"
+        : error === "dropGone"
+          ? "dropGoneWait"
+          : "dropWaitingSender";
   return (
     <main class="page narrow">
       <header class="topbar">
@@ -57,9 +67,7 @@ export function DropReceiveScreen(): JSX.Element {
             {t(error as DropKey)}
           </p>
         )}
-        {waiting && state !== "opening" && (
-          <p class="faint">{t(error === "dropGone" ? "dropGoneWait" : "dropWaitingSender")}</p>
-        )}
+        {waiting && state !== "opening" && <p class="faint">{t(waitMessage)}</p>}
         {files.length > 0 && (
           <>
             <p class="row-between">
@@ -81,14 +89,14 @@ export function DropReceiveScreen(): JSX.Element {
             {m?.once && <p class="hint">{t("dropOnceShort")}</p>}
           </>
         )}
-        {!waiting && (
+        {!waiting && state !== "failed" && state !== "done" && (
           <p class="status-line">
             <span class={`dot${drop.online.value || drop.source.value === "p2p" ? " on" : ""}`} />
             {drop.source.value === "p2p" || (!drop.source.value && drop.online.value)
               ? t("dropSenderOnline")
               : m
                 ? t("dropFromCopy")
-                : t("dropWaitingSender")}
+                : t(waitMessage)}
           </p>
         )}
         {state === "downloading" && (
@@ -113,7 +121,7 @@ export function DropReceiveScreen(): JSX.Element {
           <button
             type="button"
             class="btn btn-primary btn-large"
-            disabled={state === "downloading"}
+            disabled={state === "downloading" || connecting || !drop.canSave()}
             data-testid="drop-download"
             onClick={() => void drop.save()}
           >

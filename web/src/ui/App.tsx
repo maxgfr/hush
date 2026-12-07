@@ -4,7 +4,6 @@ import { bootError, ready, view } from "../app/state";
 import { Logo } from "./components/Icons";
 import { t } from "./i18n";
 import { applyUpdate, updateReady } from "./pwa";
-import { ChatScreen } from "./screens/ChatScreen";
 import { Ended } from "./screens/Ended";
 import { Home } from "./screens/Home";
 import { Join } from "./screens/Join";
@@ -27,6 +26,7 @@ function lazy(load: () => Promise<ComponentType>): () => JSX.Element {
   };
 }
 
+const ChatScreen = lazy(() => import("./screens/ChatScreen").then((m) => m.CurrentChatScreen));
 const ContactsScreen = lazy(() => import("./screens/ContactsScreen").then((m) => m.ContactsScreen));
 const IdentityScreen = lazy(() => import("./screens/IdentityScreen").then((m) => m.IdentityScreen));
 const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => m.SettingsScreen));
@@ -57,7 +57,7 @@ function Screen(): JSX.Element {
     case "dropReceive":
       return <DropReceiveScreen />;
     case "chat":
-      return <ChatScreen chat={v.chat} />;
+      return <ChatScreen />;
     case "ended":
       return <Ended status={v.status} />;
     case "contacts":

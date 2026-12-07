@@ -36,6 +36,10 @@ describe("the Rust core from JavaScript", () => {
     };
     expect([...(done.sas ?? [])]).toEqual([...(end.sas ?? [])]);
     const frame = done.session.seal(1, new TextEncoder().encode("secret"));
+    expect(Buffer.from(frame).includes(Buffer.from("secret"))).toBe(false);
+    const altered = frame.slice();
+    altered[altered.length - 1] = (altered[altered.length - 1] ?? 0) ^ 1;
+    expect(() => openFrame(end.session, altered, Date.now())).toThrow();
     const opened = openFrame(end.session, frame, Date.now());
     expect(new TextDecoder().decode(opened.messages[0]?.data)).toBe("secret");
     expect(() => openFrame(end.session, frame, Date.now())).toThrow("Replay");
@@ -48,6 +52,39 @@ describe("the Rust core from JavaScript", () => {
     const j = bad.joinerStart(new Uint8Array()) as { hs1: Uint8Array };
     expect(() => good.creatorReadHs1(j.hs1)).toThrow("Decrypt");
     expect(() => new core.LinkSecrets(fragment, undefined)).toThrow("InvalidParameter");
+  });
+
+  test("a PQBox sealed drop authenticates its manifest and bytes in WebAssembly", () => {
+    const now = Date.now();
+    const passphrase = "correct passphrase";
+    const fragment = core.dropLinkNew(60, true, now);
+    const plain = new TextEncoder().encode("private file contents");
+    const filename = "confidential-name.txt";
+    const sealer = new core.DropSealer(plain.length);
+    sealer.addLink(fragment, passphrase);
+    const ciphertext = sealer.sealSegment(0, plain);
+    const header = sealer.header({
+      files: [
+        { path: filename, size: plain.length, mime: "text/plain", sha256: core.sha256(plain) },
+      ],
+      createdMs: now,
+      expiresMs: now + 60_000,
+      once: true,
+      segments: core.sha256(ciphertext),
+      deleteKey: crypto.getRandomValues(new Uint8Array(32)),
+    });
+    expect(Buffer.from(header).includes(Buffer.from(filename))).toBe(false);
+    expect(Buffer.from(ciphertext).includes(Buffer.from(plain))).toBe(false);
+    expect(() => core.dropOpenLink(header, fragment, "incorrect", now)).toThrow("Decrypt");
+    const other = core.dropLinkNew(60, true, now);
+    expect(() => core.dropOpenLink(header, other, passphrase, now)).toThrow("Decrypt");
+    const opener = core.dropOpenLink(header, fragment, passphrase, now);
+    expect(opener.openSegment(0, ciphertext)).toEqual(plain);
+    const altered = ciphertext.slice();
+    altered[altered.length - 1] = (altered[altered.length - 1] ?? 0) ^ 1;
+    expect(() => opener.openSegment(0, altered)).toThrow();
+    opener.free();
+    sealer.free();
   });
 
   test("identifiers are self-certifying and typos are caught", () => {
