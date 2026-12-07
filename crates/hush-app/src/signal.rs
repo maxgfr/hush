@@ -215,8 +215,10 @@ pub fn spawn_tracker(url: String, peer_id: String, inbound: Inbound) -> mpsc::Un
                             OutCmd::Join(t) => { let h = info_hash(t); let f = announce(&h, &peer_id, Some("started")); topics.insert(h, *t); Some(f) }
                             OutCmd::Leave(t) => { let h = info_hash(t); topics.remove(&h).map(|_| announce(&h, &peer_id, Some("stopped"))) }
                             OutCmd::Send { topic, wire } => {
-                                let offers: Vec<Value> = (0..10).map(|_| json!({"offer_id": b64u(&random::<15>()), "offer": {"type": "offer", "sdp": wire}})).collect();
-                                Some(json!({"action": "announce", "info_hash": info_hash(topic), "peer_id": peer_id, "numwant": 10, "offers": offers}).to_string())
+                                // Keep the broadcast below common public tracker frame limits.
+                                    let copies = (60_000 / (wire.len() + 128)).clamp(1, 10);
+                                    let offers: Vec<Value> = (0..copies).map(|_| json!({"offer_id": b64u(&random::<15>()), "offer": {"type": "offer", "sdp": wire}})).collect();
+                                Some(json!({"action": "announce", "info_hash": info_hash(topic), "peer_id": peer_id, "numwant": copies, "offers": offers}).to_string())
                             }
                         };
                         if let Some(f) = frame && ws.send(Message::text(f)).await.is_err() { break; }

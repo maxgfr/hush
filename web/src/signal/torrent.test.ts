@@ -26,6 +26,23 @@ function client(peerId: string) {
 }
 
 describe("torrent transport", () => {
+  test("large post-quantum envelopes fit in a public tracker announce", async () => {
+    const topic = randomBytes(32);
+    const a = client("aaaaaaaaaaaaaaaaaaaa");
+    await a.online;
+    a.t.join(topic);
+    await wait(50);
+    const before = server.tracker.seen.length;
+    a.t.send(topic, "x".repeat(20_000));
+    await wait(80);
+    const frames = server.tracker.seen.slice(before) as { offers?: unknown[]; numwant?: number }[];
+    const broadcast = frames.find((f) => f.offers?.length);
+    expect(broadcast?.offers?.length).toBe(2);
+    expect(broadcast?.numwant).toBe(2);
+    expect(new TextEncoder().encode(JSON.stringify(broadcast)).length).toBeLessThan(60_000);
+    a.t.close();
+  });
+
   test("broadcast reaches the swarm and direct messages reach only their target", async () => {
     const topic = randomBytes(32);
     const a = client("aaaaaaaaaaaaaaaaaaaa");

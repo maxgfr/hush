@@ -23,6 +23,9 @@ import {
 export { DEFAULT_TRACKERS } from "./defaults";
 
 const FANOUT = 10;
+// Keep the entire announce below the public trackers' WebSocket frame limit;
+// PQBox envelopes contain a composite signature and can be several KiB.
+const MAX_BROADCAST_BYTES = 60_000;
 const REANNOUNCE_MS = 50_000;
 
 /** The tracker protocol carries binary ids as latin1 strings. */
@@ -181,7 +184,11 @@ export class TorrentTransport implements SignalTransport {
           answer: { type: "answer", sdp: wire },
         });
       } else {
-        const offers = Array.from({ length: FANOUT }, () => ({
+        const copies = Math.max(
+          1,
+          Math.min(FANOUT, Math.floor(MAX_BROADCAST_BYTES / (wire.length + 128))),
+        );
+        const offers = Array.from({ length: copies }, () => ({
           offer_id: toB64u(randomBytes(15)),
           offer: { type: "offer", sdp: wire },
         }));
@@ -189,7 +196,7 @@ export class TorrentTransport implements SignalTransport {
           action: "announce",
           info_hash: hash,
           peer_id: this.peerId,
-          numwant: FANOUT,
+          numwant: copies,
           offers,
         });
       }
