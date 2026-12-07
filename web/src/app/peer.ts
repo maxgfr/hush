@@ -157,6 +157,11 @@ export class PeerConn {
     this.closed = true;
   }
 
+  /** Drops a superseded local session without sending a farewell. */
+  retire(): void {
+    if (!this.closed) this.shutdown(false);
+  }
+
   private shutdown(byPeer: boolean): void {
     this.closed = true;
     for (const t of this.timers) clearTimeout(t);

@@ -1,13 +1,14 @@
 /** App-wide state: the current screen, the rendezvous, contacts, and starting conversations. */
 import { effect, signal } from "@preact/signals";
-import { coreError, linkInfo, loadCore } from "../core/wasm";
+import { coreError, hush, linkInfo, loadCore } from "../core/wasm";
 import type { DropEntry } from "../drop/entries";
 import { Rendezvous } from "../net/rendezvous";
 import type { TransportStatus } from "../signal/types";
-import type { Chat, ChatStatus } from "./chat";
+import type { Chat, ChatHooks, ChatStatus } from "./chat";
 import { Contacts } from "./contacts";
 import { Conversation } from "./conversation";
 import type { IncomingDrop } from "./drop";
+import { type ConversationRoute, clearRoute, persistRoute, readRoute, routeId } from "./resume";
 import { loadTurnCredential, settings, signalConfig } from "./settings";
 import { initStore } from "./store";
 
@@ -28,6 +29,10 @@ export const view = signal<View>({ name: "home" });
 
 /** Navigates to a screen. */
 export function go(v: View): void {
+  if (v.name === "home" && restoring) {
+    restoring = null;
+    clearRoute();
+  }
   view.value = v;
 }
 export const ready = signal(false);
@@ -39,6 +44,79 @@ export const transports = signal<TransportStatus[]>([]);
 
 let rdv: Rendezvous | null = null;
 let book: Contacts | null = null;
+let restoring: ConversationRoute | null = null;
+let active: {
+  chat: Conversation;
+  route: ConversationRoute;
+  host?: Conversation;
+  stopHost?: () => void;
+  stop?: () => void;
+} | null = null;
+
+function releaseActive(): void {
+  const previous = active;
+  active = null;
+  previous?.stop?.();
+  previous?.stopHost?.();
+  previous?.host?.retire();
+  clearRoute();
+}
+
+/** Existing authenticated peer issues a fresh private one-to-one link. Both
+ * participants listen on it, but only a reloaded tab initiates a connection.
+ * The public invitation remains one-use; an unrelated holder never learns this
+ * private capability. Replacing the connection creates fresh session keys. */
+function prepareResume(chat: Conversation, fragment: string): void {
+  const context = active;
+  if (!context || context.chat !== chat || chat.group || context.host || chat.isFinished) return;
+  let info: ReturnType<typeof linkInfo>;
+  try {
+    info = linkInfo(fragment);
+  } catch {
+    return;
+  }
+  if (info.mode !== "direct" || info.passphrase || info.expiresMs <= Date.now()) return;
+  const host = Conversation.host(rendezvous(), info.fragment, { name: myName }, linkHooks());
+  context.host = host;
+  context.route.resume = info.fragment;
+  persistRoute(context.route);
+  context.stopHost = effect(() => {
+    if (host.status.value === "open") {
+      queueMicrotask(() => {
+        if (active !== context || host.isFinished || host.status.value !== "open") return;
+        const nextPeer = host.peers.value[0];
+        if (!nextPeer) return;
+        // The surviving tab keeps its in-memory text, but files and the old
+        // ratchet are not carried into the fresh session.
+        const text = chat.items.value
+          .filter(
+            (item) =>
+              !!item.text &&
+              !item.file &&
+              item.from !== undefined &&
+              (!item.expiresAt || item.expiresAt > Date.now()),
+          )
+          .map((item) => ({ ...item, from: item.from === null ? null : nextPeer }));
+        host.items.value = [...text, ...host.items.value];
+        host.ttl.value = chat.ttl.value;
+        context.stopHost?.();
+        delete context.host;
+        chat.retire();
+        showChat(host, context.route);
+      });
+    }
+  });
+}
+
+function linkHooks(): ChatHooks {
+  return {
+    ...contactsManager().hooks,
+    onResume: (chat, peer, fragment) => {
+      if (chat instanceof Conversation && chat.role === "joiner" && chat.peers.value.includes(peer))
+        prepareResume(chat, fragment);
+    },
+  };
+}
 
 export const myName = () => settings.value.name.trim();
 
@@ -78,28 +156,111 @@ export async function boot(): Promise<void> {
   book = new Contacts(rdv, myName);
   await Promise.all([initStore(), loadTurnCredential()]);
   ready.value = true;
-  const fragment = takeFragment();
-  if (fragment) openLink(fragment);
+  const saved = readRoute();
+  if (saved) restoreConversation(saved);
+  else {
+    if (routeId()) clearRoute();
+    const fragment = takeFragment();
+    if (fragment) openLink(fragment);
+  }
   window.addEventListener("hashchange", () => {
     const f = takeFragment();
-    if (!f || view.value.name === "chat") return;
+    if (view.value.name === "chat") {
+      if (active) persistRoute(active.route);
+      return;
+    }
+    if (!f) return;
     // Another drop link while one is shown: it replaces it.
     if (view.value.name === "dropReceive") view.value.drop.close();
     openLink(f);
   });
 }
 
-/** Shows a chat and follows it to its end. */
-export function showChat(chat: Chat): void {
+/** Shows a chat and follows it to its end. The URL contains only a local
+ * route id; private link capabilities are kept in this tab's sessionStorage. */
+export function showChat(chat: Chat, saved?: ConversationRoute): void {
+  releaseActive();
   view.value = { name: "chat", chat };
-  const stop = effect(() => {
-    const s = chat.status.value;
-    if (s === "ended" || s === "left" || s === "taken" || s === "expired") {
-      queueMicrotask(() => stop());
-      if (view.value.name === "chat" && view.value.chat === chat)
-        view.value = { name: "ended", status: s };
+  if (chat instanceof Conversation) {
+    const route: ConversationRoute = saved ?? {
+      id: crypto.randomUUID(),
+      fragment: chat.fragment,
+      role: chat.role,
+      group: chat.group,
+      connected: false,
+      ttl: chat.ttl.value,
+    };
+    route.role = chat.role;
+    const context = { chat, route } as NonNullable<typeof active>;
+    active = context;
+    persistRoute(route);
+    let prepared = false;
+    let opened = false;
+    context.stop = effect(() => {
+      const status = chat.status.value;
+      route.ttl = chat.ttl.value;
+      if (status === "open") {
+        route.connected = true;
+        if (!chat.group) {
+          route.fragment = "";
+          if (!opened && !context.host) delete route.resume;
+        }
+        opened = true;
+        persistRoute(route);
+        if (!chat.group && !prepared && chat.role === "creator") {
+          const peer = chat.peers.value[0];
+          if (peer) {
+            prepared = true;
+            queueMicrotask(() => {
+              if (active !== context || chat.isFinished) return;
+              const fragment = hush().linkNew(false, 24 * 60, false, Date.now());
+              prepareResume(chat, fragment);
+              if (context.host) chat.offerResume(peer, fragment);
+            });
+          }
+        }
+      }
+      if (status === "ended" || status === "left" || status === "taken" || status === "expired") {
+        queueMicrotask(() => {
+          if (active === context) releaseActive();
+          if (view.value.name === "chat" && view.value.chat === chat)
+            view.value = { name: "ended", status };
+        });
+      }
+    });
+  } else {
+    const stop = effect(() => {
+      const status = chat.status.value;
+      if (status === "ended" || status === "left" || status === "taken" || status === "expired") {
+        queueMicrotask(() => stop());
+        if (view.value.name === "chat" && view.value.chat === chat)
+          view.value = { name: "ended", status };
+      }
+    });
+  }
+}
+
+function restoreConversation(saved: ConversationRoute): void {
+  if (!saved.group && saved.connected) {
+    // Never retry the already-used public invitation. Only its private
+    // resumption link, received from the authenticated peer, may be opened.
+    try {
+      if (!saved.resume) throw new Error("no resume capability");
+      const conv = Conversation.join(
+        rendezvous(),
+        saved.resume,
+        { name: myName, ttl: saved.ttl },
+        linkHooks(),
+      );
+      showChat(conv, saved);
+    } catch {
+      clearRoute();
+      view.value = { name: "join", error: "resumeUnavailable" };
     }
-  });
+    return;
+  }
+  restoring = saved;
+  openLink(saved.fragment);
 }
 
 export function startConversation(opts: {
@@ -109,11 +270,7 @@ export function startConversation(opts: {
   ttl: number;
 }): void {
   manualCodes.value = [];
-  const conv = Conversation.create(
-    rendezvous(),
-    { ...opts, name: myName },
-    contactsManager().hooks,
-  );
+  const conv = Conversation.create(rendezvous(), { ...opts, name: myName }, linkHooks());
   showChat(conv);
 }
 
@@ -139,6 +296,10 @@ export function openLink(input: string): void {
   try {
     info = linkInfo(input);
   } catch (e) {
+    if (restoring) {
+      restoring = null;
+      clearRoute();
+    }
     view.value = {
       name: "join",
       error: coreError(e) === "Outdated" ? "outdatedLink" : "invalidLink",
@@ -146,6 +307,8 @@ export function openLink(input: string): void {
     return;
   }
   if (info.expiresMs <= Date.now()) {
+    restoring = null;
+    clearRoute();
     view.value = { name: "ended", status: "expired" };
     return;
   }
@@ -164,13 +327,19 @@ export function openLink(input: string): void {
 export function joinLink(fragment: string, passphrase?: string): void {
   manualCodes.value = [];
   try {
-    const conv = Conversation.join(
-      rendezvous(),
-      fragment,
-      { ...(passphrase ? { passphrase } : {}), name: myName, ttl: settings.value.ttl },
-      contactsManager().hooks,
-    );
-    showChat(conv);
+    const saved = restoring?.fragment === fragment ? restoring : null;
+    const opts = {
+      ...(passphrase ? { passphrase } : {}),
+      name: myName,
+      ttl: saved?.ttl ?? settings.value.ttl,
+    };
+    const conv =
+      saved?.role === "creator" && !saved.connected
+        ? Conversation.host(rendezvous(), fragment, opts, linkHooks())
+        : Conversation.join(rendezvous(), fragment, opts, linkHooks());
+    conv.ttl.value = opts.ttl;
+    restoring = null;
+    showChat(conv, saved ?? undefined);
   } catch (e) {
     const expired = e instanceof Error && e.message === "Expired";
     view.value = expired
@@ -181,5 +350,7 @@ export function joinLink(fragment: string, passphrase?: string): void {
 
 /** After a conversation: back to a clean page (a reload drops every byte of it from memory). */
 export function startOver(): void {
+  releaseActive();
+  restoring = null;
   location.replace(location.pathname + location.search);
 }

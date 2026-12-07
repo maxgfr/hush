@@ -37,3 +37,22 @@ test("a group link: three people, everyone sees everyone, locking keeps others o
   await expect(alice.page.getByRole("heading", { name: "2 people" })).toBeVisible();
   await close(alice, bob, carol, dave);
 });
+
+test("a reload rejoins an unlocked group using its tab-local route", async ({ browser }) => {
+  const alice = await person(browser, "Alice");
+  const bob = await person(browser, "Bob");
+  await open(alice);
+  const link = await createLink(alice, { group: true });
+  await bob.page.goto(link);
+  await expect(bob.page.getByRole("heading", { name: "2 people" })).toBeVisible();
+  const route = new URL(bob.page.url()).hash;
+  expect(route).toMatch(/^#chat\.[0-9a-f-]{36}$/);
+  await bob.page.reload();
+  await expect(bob.page.getByRole("heading", { name: "2 people" })).toBeVisible();
+  expect(new URL(bob.page.url()).hash).toBe(route);
+  await say(bob, "back in the group");
+  await expect(alice.page.getByText("back in the group")).toBeVisible();
+  await bob.page.getByTestId("end").click();
+  await expect.poll(() => new URL(bob.page.url()).hash).toBe("");
+  await close(alice, bob);
+});

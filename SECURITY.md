@@ -131,4 +131,18 @@ The Android and iOS apps run the same engine as the CLI, natively (no JavaScript
 - Received files that are not previewable images are handed over as opaque downloads, never rendered.
 - Test overrides in the address (`?relay=`) only work on `localhost`.
 - No referrer is sent.
-- The link fragment is removed from the address bar as soon as it is read.
+- The invitation fragment is removed from the address bar as soon as it is read.
+  An opaque `#chat.<id>` route replaces it during a link conversation. The
+  browser's tab-scoped sessionStorage holds the route, unused/group invitation
+  or a private, 24-hour one-to-one resumption invitation. It contains no
+  transcripts, files, passphrases, ratchet keys or plaintext messages.
+  Browsers may keep sessionStorage when restoring a tab: it is not an
+  OS-keystore or protection against a compromised browser profile.
+  A direct resume invitation is freshly generated and sent only through the
+  existing authenticated encrypted session, never placed in the URL and
+  never accepted from an old or unrelated invitation. Resumption performs a
+  fresh handshake, rotates the private invitation and asks for fresh emoji
+  verification. Both ends must use a supporting PWA; the other tab must
+  still be open. Explicit End deletes the route and discards its listener.
+  Group reload rejoins an unlocked, unexpired group as a new session; it
+  cannot bypass a locked room. Former messages are not restored on reload.

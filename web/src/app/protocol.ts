@@ -21,7 +21,8 @@ export type CtrlMessage =
   | { t: "verified" }
   | { t: "name"; name: string }
   | { t: "card"; card: string }
-  | { t: "lock"; locked: boolean };
+  | { t: "lock"; locked: boolean }
+  | { t: "resume"; fragment: string };
 
 export type ChatMessage =
   | { t: "msg"; id: string; ts: number; text: string; ttl?: number }
@@ -132,6 +133,10 @@ export function decodeCtrl(data: Uint8Array): CtrlMessage | null {
       return isStr(o.card, MAX_CARD_B64) ? { t: "card", card: o.card } : null;
     case "lock":
       return typeof o.locked === "boolean" ? { t: "lock", locked: o.locked } : null;
+    case "resume":
+      return isStr(o.fragment, 256) && /^\d+\.s\.[A-Za-z0-9_-]{43}\.[0-9a-z]+$/.test(o.fragment)
+        ? { t: "resume", fragment: o.fragment }
+        : null;
     default:
       return null;
   }

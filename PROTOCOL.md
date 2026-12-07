@@ -156,12 +156,23 @@ On WebRTC, lanes 0, 1 and 2 are the negotiated DataChannels with ids 0, 1 and 2 
 **Application messages** (UTF-8 JSON, lanes 0 and 1):
 
 ```
-ctrl: {"t":"name","name"} {"t":"verified"} {"t":"lock","locked"} {"t":"card","card":b64u}
+ctrl: {"t":"name","name"} {"t":"verified"} {"t":"lock","locked"} {"t":"card","card":b64u} {"t":"resume","fragment":string}
 chat: {"t":"msg","id","ts","text","ttl"?} {"t":"del","id"}
       {"t":"file","id","ts","name","size","mime","sha256","ttl"?,"path"?} {"t":"file-get","id"} {"t":"file-end","id"} {"t":"file-cancel","id"}
       {"t":"file-drop-req","id"} {"t":"file-drop","id","hdr":b64u(32),"srv":[host…],"k":b64u(32)}
 file: 0x01 || id(16 ASCII) || u32(index) || ≤ 48 KiB of data          (lane 2, in order)
 ```
+
+The optional PWA `resume` control message is sent only in an already
+authenticated one-to-one session, by its creator. Its fragment is a new
+random private direct invitation, not the public invitation or session key.
+The two tabs listen on that private link while the conversation is active;
+a reloaded tab opens it through the ordinary fresh link handshake. The old
+session and private listener are discarded and a new capability is issued.
+Unknown controls remain ignorable by older clients. This does not resume
+the old ratchet or grant possession of the original public link any new
+rights.
+
 
 - `id` is 16 base64url characters.
 - `ttl` is in seconds (at most 30 days) and both sides delete the message when it runs out.

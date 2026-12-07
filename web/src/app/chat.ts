@@ -66,6 +66,8 @@ export interface ChatHooks {
    * and only that author's: ids are chosen by their sender, so a peer can reuse one of ours).
    */
   onDelete?(chat: Chat, id: string, mine: boolean): void;
+  /** A private resumption invitation delivered only inside this authenticated session. */
+  onResume?(chat: Chat, peer: PeerConn, fragment: string): void;
 }
 
 /** Items kept per conversation: beyond it, the oldest go (a peer cannot grow it without bound). */
@@ -245,6 +247,9 @@ export abstract class Chat {
         this.notice(
           t(m.locked ? "lockedBy" : "unlockedBy", { name: peer.name.value || t("someone") }),
         );
+        break;
+      case "resume":
+        this.hooks.onResume?.(this, peer, m.fragment);
         break;
       case "card":
         try {
@@ -659,6 +664,20 @@ export abstract class Chat {
     for (const p of this.live()) p.end();
     this.status.value = "ended";
     this.finish();
+  }
+
+  /** Retires the old local session after a new authenticated connection replaces
+   * it, or an unused private resume listener is discarded. No END is sent. */
+  retire(): void {
+    if (this.finished) return;
+    const peers = [...this.peers.value];
+    this.finish();
+    for (const peer of peers) peer.retire();
+    this.peers.value = [];
+  }
+
+  offerResume(peer: PeerConn, fragment: string): void {
+    void peer.send(Lane.CTRL, encodeJson({ t: "resume", fragment })).catch(() => {});
   }
 
   protected finish(): void {

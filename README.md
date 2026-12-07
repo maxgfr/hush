@@ -13,11 +13,12 @@
    - a new key for every message (forward secrecy);
    - a fresh post-quantum key exchange every 5 minutes (post-compromise security);
    - every message padded so its length leaks almost nothing.
-5. **You end it.** Both sides erase the keys and the messages. Nothing was ever written to disk.
+5. **You end it.** Both sides erase the keys and the messages. The PWA keeps only a tab-local conversation route and a private, short-lived resumption link for accidental reloads; it does not save chat messages, files or passphrases to that storage. The route and its capability are removed when the conversation ends.
 
 | | |
 |---|---|
 | One-to-one links | The first person to open the link takes it. A latecomer is told "link already used", which reveals an interception. |
+| Accidental reload | The same browser tab can reconnect to an open peer using a new encrypted session; the address bar holds a local route, not a shareable invite. It does not restore past messages on the reloaded side. |
 | Group links | A full mesh of pairwise post-quantum sessions, up to 16 people. The room can be locked. |
 | Files | Up to 4 GB, files and folders, sent peer to peer and checked with SHA-256. Without a direct path they come through a sealed copy. |
 | Drops | Send files by link, like a transfer service: peer to peer while you are both online, otherwise from a sealed copy on public blob servers that only ever see ciphertext. One-time or not, with a passphrase, or sealed to contacts or yourself so the link holds no key. |

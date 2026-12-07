@@ -8,7 +8,8 @@
  *   member  ──HS2 {name, sdp offer}─▶ joiner          (to: joiner's tag)
  *   joiner  ──HS3 {sdp answer}──────▶ member          → session + WebRTC
  *
- * Nothing is written to disk. "End" erases every key and the messages.
+ * Session keys and chat contents stay in memory. The PWA separately keeps a
+ * tab-local invitation capability for reloads; "End" erases it with the chat.
  */
 import {
   type Channel,
