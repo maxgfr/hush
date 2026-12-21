@@ -17,19 +17,19 @@
     "check-size": "bun scripts/check-size.ts"
   },
   "dependencies": {
-    "@noble/curves": "2.4.0",
-    "@noble/hashes": "2.4.0",
-    "@preact/signals": "2.11.4",
+    "@noble/curves": "2.5.1",
+    "@noble/hashes": "2.5.1",
+    "@preact/signals": "2.12.0",
     "jsqr": "1.4.0",
     "llm-connect": "3.0.7",
-    "preact": "11.2.0",
+    "preact": "11.3.0",
     "uqr": "0.1.3"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.11",
     "@playwright/test": "1.63.0",
     "@types/bun": "1.4.5",
     "binaryen": "132.0.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }
