@@ -355,6 +355,15 @@ struct CreatingLink {
     hs1: Vec<u8>,
 }
 
+struct Joining {
+    ready: LinkJoinerReady,
+    name: String,
+    rtc: RtcTx,
+    since: Instant,
+    /// The digest of the HS2 it answers (in `LinkConv::taken`).
+    hs2: [u8; 32],
+}
+
 struct FinalLinkReply {
     hs3: Vec<u8>,
     since: Instant,
@@ -370,7 +379,10 @@ pub(crate) struct LinkConv {
     last_hs1: Instant,
     creating: HashMap<PeerTag, CreatingLink>,
     awaiting: HashMap<PeerTag, Awaiting>,
-    joining: HashMap<PeerTag, (LinkJoinerReady, String, RtcTx, Instant)>,
+    joining: HashMap<PeerTag, Joining>,
+    /// Digests of the answers (HS2) we took, whoever sent them. Taking one twice would end in the
+    /// same session root, so in two sessions encrypting under the same keys and nonces.
+    taken: HashSet<[u8; 32]>,
     answered: HashSet<PeerTag>,
     final_replies: HashMap<PeerTag, FinalLinkReply>,
     expires_ms: u64,
@@ -812,6 +824,7 @@ impl Engine {
             creating: HashMap::new(),
             awaiting: HashMap::new(),
             joining: HashMap::new(),
+            taken: HashSet::new(),
             answered: HashSet::new(),
             final_replies: HashMap::new(),
             expires_ms,
@@ -881,11 +894,14 @@ impl Engine {
             }
             alive
         });
-        l.joining.retain(|tag, (_, _, r, since)| {
-            let alive = since.elapsed() < PENDING_TIMEOUT;
+        let taken = &mut l.taken;
+        l.joining.retain(|tag, j| {
+            let alive = j.since.elapsed() < PENDING_TIMEOUT;
             if !alive {
                 expired.push(*tag);
-                closed.push(r.clone());
+                closed.push(j.rtc.clone());
+                // Nothing was sent for it yet: it can be answered afresh.
+                taken.remove(&j.hs2);
             }
             alive
         });
@@ -1121,6 +1137,12 @@ impl Engine {
         {
             return;
         }
+        // The sender's tag is not part of the handshake: anyone holding the link can seal a member's
+        // answer again under another one.
+        let digest = hush_core::kdf::sha256(&[hs2]);
+        if l.taken.contains(&digest) {
+            return;
+        }
         let Some(joiner) = &l.joiner else { return };
         let Ok((ready, payload)) = joiner.read_hs2(hs2) else {
             return;
@@ -1134,6 +1156,7 @@ impl Engine {
             .and_then(|c| c.link.as_mut())
             .expect("checked");
         l.answered.insert(from);
+        l.taken.insert(digest);
         match (hello.sdp, local) {
             (None, Some(_)) => {
                 // The member answered over a nearby link: no WebRTC.
@@ -1143,7 +1166,16 @@ impl Engine {
             }
             (Some(sdp), _) => {
                 let rtc = rtc::spawn((chat, from), opts, rtc_tx);
-                l.joining.insert(from, (ready, hello.name, rtc.clone(), Instant::now()));
+                l.joining.insert(
+                    from,
+                    Joining {
+                        ready,
+                        name: hello.name,
+                        rtc: rtc.clone(),
+                        since: Instant::now(),
+                        hs2: digest,
+                    },
+                );
                 let (tx, rx) = oneshot::channel();
                 let _ = rtc.send(RtcCmd::AcceptOffer(sdp, tx));
                 let internal = self.internal_tx.clone();
@@ -1157,12 +1189,15 @@ impl Engine {
             }
             (None, None) => {
                 l.answered.remove(&from);
+                l.taken.remove(&digest);
             }
         }
     }
 
     fn link_answer_ready(&mut self, (chat, from): RtcKey, result: Result<String>) {
-        let Some((ready, name, rtc, _)) = self
+        let Some(Joining {
+            ready, name, rtc, hs2, ..
+        }) = self
             .chats
             .get_mut(&chat)
             .and_then(|c| c.link.as_mut())
@@ -1173,6 +1208,7 @@ impl Engine {
         let Ok(answer) = result else {
             if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
                 l.answered.remove(&from);
+                l.taken.remove(&hs2);
             }
             let _ = rtc.send(RtcCmd::Close);
             return;
@@ -1506,7 +1542,7 @@ impl Engine {
         if let Some(l) = c.link.as_mut() {
             rtcs.extend(l.creating.drain().map(|(_, v)| v.rtc));
             rtcs.extend(l.awaiting.drain().filter_map(|(_, v)| v.rtc));
-            rtcs.extend(l.joining.drain().map(|(_, v)| v.2));
+            rtcs.extend(l.joining.drain().map(|(_, v)| v.rtc));
         }
         for p in c.peers.values() {
             discard_partial(p);

@@ -680,3 +680,163 @@ async fn a_replayed_envelope_draws_no_session() {
         .count();
     assert_eq!(drawn, 0, "session records went to the replaying device");
 }
+
+/// One end of a nearby link between two engines. Everything written is kept, as anyone in radio
+/// range could; link 1 also reaches the other engine.
+#[derive(Default)]
+struct Wire {
+    other: std::sync::OnceLock<App>,
+    sent: std::sync::Mutex<Vec<(LinkId, Vec<u8>)>>,
+    scanned: std::sync::Mutex<Vec<Vec<u8>>>,
+}
+
+impl Wire {
+    /// The records written on any link, decoded: `(lane, payload)`.
+    fn records(&self) -> Vec<(u8, Vec<u8>)> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter()
+            .flat_map(|(_, d)| hush_core::stream::StreamDecoder::new().push(d).unwrap())
+            .collect()
+    }
+}
+
+impl LocalHost for Wire {
+    fn advertise(&self, _: Vec<Vec<u8>>) {}
+    fn scan(&self, tokens: Vec<Vec<u8>>) {
+        if !tokens.is_empty() {
+            *self.scanned.lock().unwrap() = tokens;
+        }
+    }
+    fn send(&self, link: LinkId, data: Vec<u8>) {
+        self.sent.lock().unwrap().push((link, data.clone()));
+        if link == 1
+            && let Some(o) = self.other.get()
+        {
+            o.local(LocalIn::Data { link, data });
+        }
+    }
+    fn close(&self, _: LinkId) {}
+}
+
+/// Whoever holds a group link can open its envelopes, and seal a member's answer (HS2) again
+/// under another tag. The joiner must not answer it twice: the second session would start from
+/// the same root as the first, so its first messages would reuse the first one's keys and nonces.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_sealed_again_never_restarts_the_session() {
+    let (wa, wb) = (Arc::new(Wire::default()), Arc::new(Wire::default()));
+    let start = |name: &str, wire: &Arc<Wire>| {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let cfg = config(name, dir.path().to_path_buf(), None, vec![]);
+        let app = App::start(cfg, tx, Some(wire.clone() as Arc<dyn LocalHost>));
+        Person {
+            app,
+            ev: Events::new(rx),
+            _dir: dir,
+        }
+    };
+    let mut alice = start("Alice", &wa);
+    let mut bob = start("Bob", &wb);
+    let _ = wa.other.set(bob.app.clone());
+    let _ = wb.other.set(alice.app.clone());
+    let (ca, url) = alice
+        .app
+        .ask(|reply| Cmd::CreateLink {
+            group: true,
+            ttl_min: 10,
+            passphrase: None,
+            reply,
+        })
+        .await
+        .unwrap();
+    let cb = bob
+        .app
+        .ask(|reply| Cmd::JoinLink {
+            input: url.clone(),
+            passphrase: None,
+            reply,
+        })
+        .await
+        .unwrap();
+    let token = loop {
+        if let Some(t) = wb.scanned.lock().unwrap().first() {
+            break t.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    let open = |app: &App, link: LinkId, token: Option<Vec<u8>>| {
+        app.local(LocalIn::Opened {
+            link,
+            kind: LocalKind::Stream,
+            medium: LocalMedium::Wifi,
+            token,
+        });
+    };
+    open(&alice.app, 1, None);
+    open(&bob.app, 1, Some(token));
+    joined(&mut alice, ca).await;
+    joined(&mut bob, cb).await;
+    let say = |text: &str| Cmd::Send {
+        chat: cb,
+        text: text.into(),
+    };
+    bob.app.send(say("said before the attack"));
+    message(&mut alice, ca, "said before the attack").await;
+
+    // The link holder: opens Alice's HS2, seals it again under its own tag.
+    let keys = hush_core::link::Link::parse(&url).unwrap().keys(None).unwrap();
+    let (topic, mut env) = wa
+        .records()
+        .into_iter()
+        .filter(|(lane, _)| *lane == hush_core::stream::SIGNAL_LANE)
+        .find_map(|(_, p)| {
+            let topic: [u8; 32] = p[..32].try_into().unwrap();
+            let env = hush_core::envelope::open(&keys.env_key, &topic, &p[32..]).ok()?;
+            (env.kind == hush_core::envelope::kind::HS2).then_some((topic, env))
+        })
+        .expect("Alice answered");
+    env.from = [9; 16];
+    env.ts_ms = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let mut record = topic.to_vec();
+    record.extend(hush_core::envelope::seal(
+        &keys.env_key,
+        &topic,
+        &env,
+        &mut rand_core::UnwrapErr(getrandom::SysRng),
+    ));
+    open(&bob.app, 99, None);
+    bob.app.local(LocalIn::Data {
+        link: 99,
+        data: hush_core::stream::encode_record(hush_core::stream::SIGNAL_LANE, &record),
+    });
+    bob.app.send(say("said after the attack"));
+    message(&mut alice, ca, "said after the attack").await;
+
+    // A frame's first 14 bytes name its key and nonce (lane, epoch, counter).
+    let mut frames = std::collections::HashMap::new();
+    for (lane, f) in wb.records() {
+        if lane == hush_core::stream::SIGNAL_LANE {
+            continue;
+        }
+        if let Some(other) = frames.insert(f[..14].to_vec(), f.clone()) {
+            let xor: Vec<u8> = other[14..].iter().zip(&f[14..]).map(|(a, b)| a ^ b).collect();
+            assert!(
+                other == f,
+                "two messages under one key and nonce, what they differ by leaks: {xor:?}"
+            );
+        }
+    }
+    alice.app.send(Cmd::Send {
+        chat: ca,
+        text: "heard".into(),
+    });
+    message(&mut bob, cb, "heard").await;
+    let peers = bob.ev.seen.iter().filter(|e| matches!(e, Event::PeerJoined { .. }));
+    assert_eq!(peers.count(), 1, "the resealed answer added a peer");
+}

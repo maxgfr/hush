@@ -25,6 +25,7 @@ import {
   linkInfo,
   normalizePassphrase,
   type OpenedEnvelope,
+  sha256Stream,
 } from "../core/wasm";
 import { equalBytes, toHex } from "../lib/bytes";
 import type { Rendezvous } from "../net/rendezvous";
@@ -39,6 +40,12 @@ export const MAX_GROUP = 16;
 /** Handshakes in flight at once, and how long one may wait for its last message. */
 const MAX_PENDING = 4;
 const PENDING_MS = 45_000;
+
+function hs2Digest(hs2: Uint8Array): string {
+  const h = sha256Stream();
+  h.update(hs2);
+  return toHex(h.digest());
+}
 
 export class Conversation extends Chat {
   readonly group: boolean;
@@ -60,6 +67,12 @@ export class Conversation extends Chat {
     { state: LinkCreator; name: string; rtc: Pending; hs1: Uint8Array; hs2: Uint8Array }
   >();
   private readonly answered = new Set<string>();
+  /**
+   * The answers (HS2) we took, whoever sent them: the sender's tag is not part of the handshake,
+   * so anyone holding the link can seal a member's answer again under another one. Answering one
+   * twice would encrypt two different HS3s under one key and nonce.
+   */
+  private readonly taken = new Set<string>();
   private readonly finalReplies = new Map<string, { hs2: Uint8Array; hs3: Uint8Array }>();
   /** HS2s we are answering (each opens a connection). */
   private joining = 0;
@@ -297,6 +310,8 @@ export class Conversation extends Chat {
     if (!this.group && (this.peers.value.length > 0 || this.joining > 0)) return;
     if (this.peers.value.length + this.joining >= MAX_GROUP - 1 || this.joining >= MAX_PENDING)
       return;
+    const digest = hs2Digest(env.body);
+    if (this.taken.has(digest)) return;
     let read: { state: LinkJoinerReady; payload: Uint8Array };
     try {
       read = this.joiner.readHs2(env.body) as typeof read;
@@ -304,9 +319,11 @@ export class Conversation extends Chat {
       return;
     }
     this.answered.add(from);
+    this.taken.add(digest);
     const hello = decodeHello(read.payload);
     if (!hello?.sdp) {
       this.answered.delete(from);
+      this.taken.delete(digest);
       read.state.free();
       return;
     }
@@ -319,6 +336,7 @@ export class Conversation extends Chat {
     } catch {
       pending.rtc.close();
       this.answered.delete(from);
+      this.taken.delete(digest);
       read.state.free();
       if (!this.peers.value.length) this.status.value = "waiting";
       return;

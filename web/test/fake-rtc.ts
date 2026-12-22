@@ -142,6 +142,14 @@ export class FakePeerConnection extends EventTarget {
     }, 1);
   }
 
+  async createOffer(): Promise<RTCSessionDescriptionInit> {
+    return { type: "offer" };
+  }
+
+  async createAnswer(): Promise<RTCSessionDescriptionInit> {
+    return { type: "answer" };
+  }
+
   async setLocalDescription(desc?: RTCSessionDescriptionInit): Promise<void> {
     await Promise.resolve();
     if (this.connectionState === "closed") throw new Error("InvalidStateError: closed");

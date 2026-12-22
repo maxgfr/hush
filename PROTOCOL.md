@@ -108,6 +108,8 @@ The payloads are UTF-8 JSON:
 - HS2: `{"v":1,"name":…,"sdp":<offer>}` (web drop links may also carry an optional `dropCount` integer, from 1 to 4096, to indicate how many file offers the recipient must wait for; older clients ignore it).
 - HS3: `{"v":1,"sdp":<answer>}`
 
+**An HS2 is answered once.** The envelope's sender tag is not part of the handshake, and anyone holding the link can seal an HS2 again under another tag. A joiner therefore remembers each HS2 it answered by its hash, whoever sends it, and only ever sends the same HS3 bytes again: a second HS3 would reuse a key and a nonce, and a second session would start from the same root.
+
 **SDP.** The SDP is non-trickle: ICE gathering is complete before it is sent.
 
 **Who answers.**
