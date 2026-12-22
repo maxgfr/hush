@@ -32,8 +32,8 @@ What is **not** post-quantum, and not relied on: WebRTC's DTLS, TLS to relays an
    - Each side commits to a random nonce before seeing the other's, and the code only covers what was fixed before either nonce was revealed. An attacker in the middle therefore cannot grind the 5-emoji code (30 bits): it gets one try.
    - Every first message gets its own key (Noise's `psk` rule), even when many people open the same link.
 4. **The session.**
-   - **Per message:** each direction and lane has a KDF chain. Every message key is used once and forgotten, which gives forward secrecy.
-   - **Every 5 minutes or 1000 messages:** a fresh ML-KEM-1024 + P-384 exchange moves the session to a new root and erases the old one. This is post-compromise security against quantum adversaries too.
+   - **Per message:** each direction and lane has a KDF chain. Every message key is used once and forgotten. The root the chains start from stays in memory until the next rekey, so forward secrecy works by epoch: someone who takes a device's memory can open the recorded messages of the current epoch (5 minutes or 1000 messages, longer while the other side does not answer a rekey), not those of earlier ones.
+   - **Every 5 minutes or 1000 messages:** a fresh ML-KEM-1024 + P-384 exchange moves the session to a new root and erases the old one. This is post-compromise security, against quantum adversaries too, as long as the attacker only listens after the theft: one who also stands in the middle can keep up.
    - **Every frame:** padded with Padmé (at least 256 bytes). Replays, reflections, cross-lane moves and forgeries are rejected without disturbing the state.
 5. **Transport.** WebRTC DTLS wraps the session frames as a second layer. hush does not rely on it: the same frames are relayed through Nostr when no direct path exists, and will travel over Bluetooth or Wi-Fi in the mobile apps.
 6. **At rest (opt-in).** Records in the vault are sealed with XChaCha20-Poly1305 under a key wrapped by Argon2id(passphrase), and their storage keys are HMACs so contact identifiers do not show. Backups use the same construction. Nothing is written to disk unless you create a vault.

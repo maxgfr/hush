@@ -10,7 +10,7 @@
 2. **The other person opens it.** The two devices find each other through public Nostr relays and WebTorrent trackers, or through QR codes with no network at all. Those only ever see a topic that changes daily and ciphertext.
 3. **A post-quantum handshake runs.** It uses a hybrid key exchange, ML-KEM-1024 + ECDH P-384, keyed by the link, and everything after it, including your IP addresses, is encrypted. You compare 5 emojis: if they match, nobody is sitting between you.
 4. **You talk.** Messages go peer to peer over WebRTC, or are relayed (still end-to-end encrypted) when no direct path exists. They travel in a ratchet:
-   - a new key for every message (forward secrecy);
+   - a new key for every message, and the keys of the past erased every 5 minutes (forward secrecy);
    - a fresh post-quantum key exchange every 5 minutes (post-compromise security);
    - every message padded so its length leaks almost nothing.
 5. **You end it.** Both sides erase the keys and the messages. The PWA keeps only a tab-local conversation route and a private, short-lived resumption link for accidental reloads; it does not save chat messages, files or passphrases to that storage. The route and its capability are removed when the conversation ends.
