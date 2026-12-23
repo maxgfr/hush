@@ -49,7 +49,11 @@ export function Join(props: { error?: string }): JSX.Element {
               onInput={(e) => setValue((e.target as HTMLTextAreaElement).value)}
             />
           </label>
-          {props.error && <p class="error">{t(props.error as Key)}</p>}
+          {props.error && (
+            <p class="error" role="alert">
+              {t(props.error as Key)}
+            </p>
+          )}
           <div class="row">
             <button type="submit" class="btn btn-primary" disabled={!value.trim()}>
               {t("join")}

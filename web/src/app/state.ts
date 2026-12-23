@@ -153,6 +153,15 @@ export async function boot(): Promise<void> {
       onManualOutgoing: (code) => (manualCodes.value = [...manualCodes.value.slice(-5), code]),
     },
   );
+  let network = JSON.stringify(signalConfig());
+  effect(() => {
+    // Relays and trackers changed in the settings apply now, not at the next visit.
+    const config = signalConfig();
+    const next = JSON.stringify(config);
+    if (next === network) return;
+    network = next;
+    rdv?.reconfigure(config);
+  });
   book = new Contacts(rdv, myName);
   await Promise.all([initStore(), loadTurnCredential()]);
   ready.value = true;
@@ -282,9 +291,30 @@ export async function openDrop(fragment: string, passphrase?: string): Promise<v
       ? IncomingDrop.sealed(fragment)
       : IncomingDrop.link(fragment, passphrase);
     view.value = { name: "dropReceive", drop };
+    if (passphrase) askPassphraseAgain(drop, fragment);
   } catch {
     view.value = { name: "join", error: "invalidLink" };
   }
+}
+
+/** A wrong passphrase leads back to its question: the link is no longer in the address bar. */
+function askPassphraseAgain(drop: IncomingDrop, fragment: string): void {
+  const stop = effect(() => {
+    if (drop.manifest.value) queueMicrotask(() => stop());
+    if (drop.error.value !== "wrongPassphrase") return;
+    queueMicrotask(() => {
+      stop();
+      if (view.value.name !== "dropReceive" || view.value.drop !== drop) return;
+      view.value = { name: "passphrase", fragment, drop: true, error: "vaultWrong" };
+    });
+  });
+}
+
+/** Something a reload would interrupt is on screen or connected. */
+export function inUse(): boolean {
+  return (
+    ["chat", "drop", "dropReceive"].includes(view.value.name) || (book?.chats.value.size ?? 0) > 0
+  );
 }
 
 export function openLink(input: string): void {

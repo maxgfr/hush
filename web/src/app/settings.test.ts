@@ -79,3 +79,21 @@ describe("settings on a shared origin", () => {
     expect(await mod.saveTurn(turn)).toBe(false);
   });
 });
+
+describe("stored settings another page may have written", () => {
+  test("a value of the wrong type falls back to its default, the others stay", () => {
+    const raw = { name: "Ana", relays: "wss://x", trackers: null, stun: [1], ttl: "30", turn: {} };
+    expect(mod.readSettings(JSON.stringify({ ...raw, nostr: false, unknown: 1 }))).toEqual({
+      ...mod.DEFAULT_SETTINGS,
+      name: "Ana",
+      nostr: false,
+    });
+    for (const broken of [null, "", "null", "[]", "7", "{"])
+      expect(mod.readSettings(broken)).toEqual(mod.DEFAULT_SETTINGS);
+  });
+
+  test("every valid preference comes back as it was saved", () => {
+    const all = { ...mod.DEFAULT_SETTINGS, name: "Ana", relays: [], ttl: 30, turn, torrent: false };
+    expect(mod.readSettings(JSON.stringify(all))).toEqual(all);
+  });
+});

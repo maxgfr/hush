@@ -45,12 +45,34 @@ export const DEFAULT_SETTINGS: Settings = {
 
 const KEY = "hush.settings.v1";
 
+/**
+ * What was stored, each preference only if it has the type the app expects: any page of the origin
+ * can write there, and a wrong one would stop the app from opening.
+ */
+export function readSettings(raw: string | null): Settings {
+  const out: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+  try {
+    const stored = (JSON.parse(raw ?? "null") ?? {}) as Record<string, unknown>;
+    for (const [key, standard] of Object.entries(DEFAULT_SETTINGS)) {
+      const v = stored[key];
+      const turn = v as Settings["turn"];
+      const ok =
+        key === "turn"
+          ? [turn?.url, turn?.username, turn?.credential].every((s) => typeof s === "string")
+          : Array.isArray(standard)
+            ? Array.isArray(v) && v.every((s) => typeof s === "string")
+            : typeof v === typeof standard;
+      if (ok) out[key] = v;
+    }
+  } catch {
+    // not JSON
+  }
+  return out as unknown as Settings;
+}
+
 function load(): Settings {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    const v = JSON.parse(raw) as Partial<Settings>;
-    return { ...DEFAULT_SETTINGS, ...v };
+    return readSettings(localStorage.getItem(KEY));
   } catch {
     return DEFAULT_SETTINGS;
   }

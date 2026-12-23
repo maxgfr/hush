@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useState } from "preact/hooks";
 import { go, joinLink, openDrop } from "../../app/state";
 import { Icon } from "../components/Icons";
-import { t } from "../i18n";
+import { type Key, t } from "../i18n";
 
 export function Passphrase(props: {
   fragment: string;
@@ -49,6 +49,11 @@ export function Passphrase(props: {
             onInput={(e) => setPass((e.target as HTMLInputElement).value)}
           />
         </label>
+        {props.error && (
+          <p class="error" role="alert">
+            {t(props.error as Key)}
+          </p>
+        )}
         <button
           type="submit"
           class="btn btn-primary btn-large"

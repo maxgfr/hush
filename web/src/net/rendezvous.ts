@@ -41,27 +41,51 @@ const BY_HAND = new Set<number>([Kind.HS1, Kind.HS2, Kind.HS3]);
 export class Rendezvous {
   /** Our random tag for this app session: the `from` of everything we send. Never an identity. */
   readonly tag: Uint8Array;
-  readonly mux: SignalMux;
+  private mux: SignalMux;
   private readonly subs = new Set<Subscription>();
   private readonly byTopic = new Map<string, Set<Subscription>>();
   private readonly now: () => number;
   private rollover: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(opts: RendezvousOptions, handlers: RendezvousHandlers = {}) {
+  constructor(
+    private readonly opts: RendezvousOptions,
+    private readonly handlers: RendezvousHandlers = {},
+  ) {
     this.now = opts.now ?? Date.now;
     this.tag = hush().randomTag();
-    const trackerPeerId = toB64u(this.tag).slice(0, 20);
-    this.mux = new SignalMux(
-      opts.config,
-      trackerPeerId,
+    this.mux = this.connect(opts.config);
+    this.scheduleRollover();
+  }
+
+  private connect(config: SignalConfig): SignalMux {
+    // Transports may report while they are being built, before `mux` is set.
+    let mux: SignalMux | undefined;
+    mux = new SignalMux(
+      config,
+      toB64u(this.tag).slice(0, 20),
       {
         onEnvelope: (wire, topic, via) => this.receive(wire, topic, via),
-        onStatus: (s) => handlers.onStatus?.(s),
-        onManualOutgoing: (code) => handlers.onManualOutgoing?.(code),
+        // A transport being replaced says it is off: only the current ones are shown.
+        onStatus: (s) => {
+          if (!this.mux || this.mux === mux) this.handlers.onStatus?.(s);
+        },
+        onManualOutgoing: (code) => this.handlers.onManualOutgoing?.(code),
       },
-      opts.factory,
+      this.opts.factory,
     );
-    this.scheduleRollover();
+    return mux;
+  }
+
+  /** Changes relays and trackers at once: whatever is listening moves to the new ones. */
+  reconfigure(config: SignalConfig): void {
+    const old = this.mux;
+    this.mux = this.connect(config);
+    old.close();
+    for (const [hex, subs] of this.byTopic) {
+      const topic = [...subs][0]?.topics.get(hex);
+      if (topic) this.mux.join(topic);
+    }
+    this.handlers.onStatus?.(this.mux.status());
   }
 
   /** Starts delivering `channel`'s envelopes to `listener`; returns the unsubscribe function. */

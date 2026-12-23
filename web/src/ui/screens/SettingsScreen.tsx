@@ -26,7 +26,7 @@ export function SettingsScreen(): JSX.Element {
 
   const save = async (e: Event) => {
     e.preventDefault();
-    const stored = saveSettings({
+    const kept = {
       relays: lines(relays).filter((u) => /^wss:\/\//.test(u)),
       trackers: lines(trackers).filter((u) => /^wss:\/\//.test(u)),
       stun: lines(stun).filter((u) => /^stuns?:/.test(u)),
@@ -34,7 +34,13 @@ export function SettingsScreen(): JSX.Element {
         .map(cleanHost)
         .filter((h): h is string => !!h)
         .slice(0, 8),
-    });
+    };
+    // Show what is used: a line that is not an address of its kind is gone.
+    setRelays(kept.relays.join("\n"));
+    setTrackers(kept.trackers.join("\n"));
+    setStun(kept.stun.join("\n"));
+    setBlossom(kept.blossom.join("\n"));
+    const stored = saveSettings(kept);
     const ok = (await saveTurn(turn.url ? turn : null)) && stored;
     setUnsaved(!ok);
     if (!ok) return;
@@ -112,6 +118,7 @@ export function SettingsScreen(): JSX.Element {
         </label>
         <textarea
           rows={4}
+          aria-label={t("relays")}
           value={relays}
           spellcheck={false}
           onInput={(e) => setRelays((e.target as HTMLTextAreaElement).value)}
@@ -126,6 +133,7 @@ export function SettingsScreen(): JSX.Element {
         </label>
         <textarea
           rows={2}
+          aria-label={t("trackers")}
           value={trackers}
           spellcheck={false}
           onInput={(e) => setTrackers((e.target as HTMLTextAreaElement).value)}
@@ -144,12 +152,14 @@ export function SettingsScreen(): JSX.Element {
           <input
             type="text"
             placeholder="turn:turn.example.org:3478"
+            aria-label="TURN URL"
             value={turn.url}
             onInput={(e) => setTurn({ ...turn, url: (e.target as HTMLInputElement).value })}
           />
           <input
             type="text"
             placeholder="username"
+            aria-label="TURN username"
             autocomplete="off"
             value={turn.username}
             onInput={(e) => setTurn({ ...turn, username: (e.target as HTMLInputElement).value })}
@@ -157,6 +167,7 @@ export function SettingsScreen(): JSX.Element {
           <input
             type="password"
             placeholder="credential"
+            aria-label="TURN credential"
             autocomplete="off"
             value={turn.credential}
             onInput={(e) => setTurn({ ...turn, credential: (e.target as HTMLInputElement).value })}
