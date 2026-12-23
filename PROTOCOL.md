@@ -330,7 +330,7 @@ manifest = u64(created_ms) || u64(expires_ms) || u8(once) || delete_key(32)
 
 - `H(segment_i)` is the blob address of each segment; the header's own address is in the link.
 - Paths follow the rules of §4. Sizes add up to `T`.
-- `once`: the first recipient to download it deletes it (and the sender, when it is delivered peer to peer). Nothing enforces it: a server may keep the bytes.
+- `once`: the first recipient to download it deletes it (and the sender, when it is delivered peer to peer). A client that cannot tell whether the files were kept (a browser download can be cancelled) asks first, and sends `file-end` only then. Nothing enforces it: a server may keep the bytes.
 - `delete_key` is a throwaway secp256k1 secret: whoever can open the drop can delete its blobs.
 - A signature is hybrid (§5) and covers the stanzas, so nobody holding `K` can re-address the drop as the sender's.
 - Past `expires_ms` a drop is refused.

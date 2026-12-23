@@ -112,6 +112,35 @@ export function DropReceiveScreen(): JSX.Element {
           </p>
         )}
         {state === "done" && drop.deleted.value && <p class="hint">{t("dropDeletedNote")}</p>}
+        {state === "done" && drop.deleteFailed.value && (
+          <p class="error" role="alert">
+            {t("dropDeleteFailed")}
+          </p>
+        )}
+        {state === "done" && (drop.unconfirmed.value || drop.deleteFailed.value) && (
+          <>
+            {drop.unconfirmed.value && (
+              <p class="callout">{t("dropConfirm", { n: files.length })}</p>
+            )}
+            <div class="row center">
+              <button
+                type="button"
+                class="btn btn-primary"
+                data-testid="drop-confirm"
+                onClick={() => void drop.confirmSaved()}
+              >
+                <Icon name="check" />
+                {t("dropConfirmDelete")}
+              </button>
+              {drop.unconfirmed.value && (
+                <button type="button" class="btn" onClick={() => void drop.save()}>
+                  <Icon name="download" />
+                  {t("dropSaveAgain")}
+                </button>
+              )}
+            </div>
+          </>
+        )}
         {!waiting && error && (
           <p class="error" role="alert">
             {t(error as DropKey)}

@@ -16,7 +16,18 @@ import type { DropFileInfo, DropManifest, DropSink } from "./seal";
 /** Up to this size, a download is assembled in memory. */
 export const IN_MEMORY = 256 * 1024 * 1024;
 
+/** A sink that ends in files the person keeps. */
+export interface FileSink extends DropSink {
+  /**
+   * Once closed, the files are on disk for sure. An ordinary download is not: the browser may ask
+   * first, and does not say when the person cancels.
+   */
+  readonly certain: boolean;
+}
+
 interface ByteWriter {
+  /** See `FileSink`. */
+  readonly certain: boolean;
   write(data: Uint8Array): Promise<void>;
   close(): Promise<void>;
   abort(): Promise<void>;
@@ -33,6 +44,7 @@ export function baseName(path: string): string {
 function memoryWriter(name: string, mime: string, onUrl?: (url: string) => void): ByteWriter {
   let parts: Uint8Array[] = [];
   return {
+    certain: false,
     async write(d) {
       parts.push(d.slice());
     },
@@ -74,7 +86,12 @@ async function fsWriter(name: string): Promise<ByteWriter | null> {
   if (!pick) return null;
   const handle = await pick({ suggestedName: name });
   const w = await handle.createWritable();
-  return { write: (d) => w.write(d), close: () => w.close(), abort: () => w.abort() };
+  return {
+    certain: true,
+    write: (d) => w.write(d),
+    close: () => w.close(),
+    abort: () => w.abort(),
+  };
 }
 
 /** Streams through the service worker, which answers `./__drop/<id>` as an attachment. */
@@ -115,6 +132,7 @@ async function swWriter(name: string): Promise<ByteWriter | null> {
     credits--;
   };
   return {
+    certain: false,
     async write(d) {
       await credit();
       const copy = d.slice();
@@ -148,8 +166,9 @@ export async function openWriter(name: string, size: number, mime: string): Prom
 // ── sinks ───────────────────────────────────────────────────────────────────
 
 /** One file, straight into a writer. */
-function fileSink(w: ByteWriter): DropSink {
+function fileSink(w: ByteWriter): FileSink {
   return {
+    certain: w.certain,
     begin: async () => {},
     write: (d) => w.write(d),
     end: async () => {},
@@ -231,7 +250,7 @@ export function zipSink(
   w: ByteWriter,
   manifest: Pick<DropManifest, "files" | "total">,
   now = Date.now(),
-): DropSink {
+): FileSink {
   const enc = new TextEncoder();
   const overhead = manifest.files.reduce(
     (n, f) => n + 2 * enc.encode(f.path).length + 30 + 46 + 24 + 28,
@@ -248,6 +267,7 @@ export function zipSink(
   };
   const FLAGS = 0x0808; // data descriptor, UTF-8 names
   return {
+    certain: w.certain,
     async begin(_i: number, f: DropFileInfo) {
       const name = enc.encode(f.path);
       cur = { name, offset: at, size: 0, crc: 0 };
@@ -353,7 +373,7 @@ export function zipName(files: { path: string }[]): string {
 }
 
 /** A sink for a whole drop: the file itself, or a ZIP of all of them. Call it from the click. */
-export async function openSink(manifest: Pick<DropManifest, "files" | "total">): Promise<DropSink> {
+export async function openSink(manifest: Pick<DropManifest, "files" | "total">): Promise<FileSink> {
   const [only] = manifest.files;
   if (manifest.files.length === 1 && only) {
     return fileSink(await openWriter(baseName(only.path), only.size, only.mime));

@@ -321,7 +321,18 @@ export class IncomingDrop {
   readonly error = signal<string | null>(null);
   /** The files the sender offers peer to peer (a drop without a sealed copy has only these). */
   readonly offers = signal<FileItem[]>([]);
+  /** A one-time copy was deleted from the servers, or not by all of them. */
   readonly deleted = signal(false);
+  readonly deleteFailed = signal(false);
+  /**
+   * The files of a one-time drop went to the browser, which does not say if they were kept (the
+   * person may have cancelled): the copy stays until they say so (`confirmSaved`).
+   */
+  readonly unconfirmed = signal(false);
+  /** Files from the sender it is still to hear about: it deletes a one-time copy once told. */
+  private unacknowledged: FileItem[] = [];
+  /** The copy's header read, or not to be had. */
+  private opened: Promise<void> = Promise.resolve();
   private opener: DropOpener | null = null;
   private preferCopy = false;
   private readonly abort = new AbortController();
@@ -352,7 +363,7 @@ export class IncomingDrop {
     const pass = passphrase ? normalizePassphrase(passphrase) : undefined;
     d.join(info.fragment, pass);
     if (locator)
-      void d.openCopy((header) => core.dropOpenLink(header, info.fragment, pass, Date.now()));
+      d.opened = d.openCopy((header) => core.dropOpenLink(header, info.fragment, pass, Date.now()));
     else if (d.state.value === "opening") d.state.value = "ready";
     return d;
   }
@@ -366,7 +377,7 @@ export class IncomingDrop {
       servers: info.servers.map(cleanHost).filter((h): h is string => !!h),
     };
     const d = new IncomingDrop(locator, 0);
-    void d.openCopy(async (header) => {
+    d.opened = d.openCopy(async (header) => {
       // Only an identity we already have can be the one it was sealed to.
       const me = identity.value;
       if (!me) throw new Error("needIdentity");
@@ -501,11 +512,14 @@ export class IncomingDrop {
     );
   }
 
-  /** Saves everything (call it from the click: it may open a save dialog). */
+  /**
+   * Saves everything (call it from the click: it may open a save dialog), or again when a one-time
+   * drop may not have been kept.
+   */
   async save(): Promise<void> {
     const files = this.files();
-    if (!this.canSave() || this.state.value === "downloading" || this.state.value === "done")
-      return;
+    if (!this.canSave() || this.state.value === "downloading") return;
+    if (this.state.value === "done" && !this.unconfirmed.value) return;
     const m = this.manifest.value;
     const total = files.reduce((n, f) => n + f.size, 0);
     const infos = m
@@ -547,8 +561,11 @@ export class IncomingDrop {
       // The conversation stays open until the page leaves: the acknowledgements (`file-end`)
       // must reach the sender, who shows "delivered".
       this.state.value = "done";
-      if (m?.once && this.locator)
-        this.deleted.value = await deleteDrop(m, this.locator).catch(() => false);
+      // From the sender, the files may come before the header that says it is a one-time drop.
+      await this.opened;
+      this.unconfirmed.value =
+        !sink.certain && !!this.locator && this.manifest.value?.once === true;
+      if (!this.unconfirmed.value) await this.settle();
     } catch (e) {
       await sink.abort(message(e)).catch(() => {});
       if (this.source.value === "p2p" && this.opener) this.preferCopy = true;
@@ -560,6 +577,25 @@ export class IncomingDrop {
           : "downloadFailed";
       this.state.value = "failed";
     }
+  }
+
+  /** The person has the files of a one-time drop: its copy can go. */
+  async confirmSaved(): Promise<void> {
+    if (!this.unconfirmed.value && !this.deleteFailed.value) return;
+    this.unconfirmed.value = false;
+    await this.settle();
+  }
+
+  /** The files are kept: the sender hears it, and a one-time copy is deleted. */
+  private async settle(): Promise<void> {
+    const items = this.unacknowledged;
+    this.unacknowledged = [];
+    await Promise.all(items.map((item) => this.conv?.acknowledgeFile(item)));
+    const m = this.manifest.value;
+    if (!m?.once || !this.locator) return;
+    this.deleteFailed.value = false;
+    this.deleted.value = await deleteDrop(m, this.locator).catch(() => false);
+    this.deleteFailed.value = !this.deleted.value;
   }
 
   /** Peer to peer, one file after the other, in the manifest's order. */
@@ -624,7 +660,7 @@ export class IncomingDrop {
       before += item.size;
     }
     await sink.close();
-    await Promise.all(offers.map((item) => conv.acknowledgeFile(item)));
+    this.unacknowledged = offers;
   }
 
   close(): void {

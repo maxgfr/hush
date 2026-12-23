@@ -43,6 +43,10 @@ test("a folder dropped between two browsers goes peer to peer while both are the
   expect(entries.map((e) => e.name).sort()).toEqual(["album/big.bin", "album/sub/note.txt"]);
   expect(sha(entries.find((e) => e.name === "album/big.bin")?.data as Buffer)).toBe(sha(big));
   await expect(bob.page.getByTestId("drop-saved")).toBeVisible();
+  // The browser may have asked where to save, and been told no: the copy waits for Bob's word.
+  await expect(bob.page.getByTestId("drop-confirm")).toBeVisible();
+  await expect(alice.page.getByText("Deleted from the servers")).toHaveCount(0);
+  await bob.page.getByTestId("drop-confirm").click();
   await expect(alice.page.getByText("Delivered directly")).toBeVisible();
   // One-time: delivered peer to peer, the copy is gone from the servers too.
   await expect(alice.page.getByText("Deleted from the servers")).toBeVisible();
@@ -88,6 +92,11 @@ test("the sealed copy waits behind a passphrase, and a one-time link works once"
   const file = await download;
   expect(file.suggestedFilename()).toBe("contrat.pdf");
   expect(sha(readFileSync(await file.path()))).toBe(sha(data));
+  // Not kept (a cancelled save dialog): the copy is still there.
+  const again = bob.page.waitForEvent("download");
+  await bob.page.getByRole("button", { name: "Download again" }).click();
+  expect(sha(readFileSync(await (await again).path()))).toBe(sha(data));
+  await bob.page.getByTestId("drop-confirm").click();
   await expect(bob.page.getByText("One-time link: the copy was deleted")).toBeVisible();
 
   await bob.page.goto(`${BASE}/?nosw`);
