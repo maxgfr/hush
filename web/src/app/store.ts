@@ -45,7 +45,7 @@ export interface HistoryEntry {
 /** What a backup file contains (also written by `hush backup export`). */
 export interface Snapshot {
   v: 1;
-  identity: { seed: string; name: string } | null;
+  identity: StoredIdentity | null;
   contacts: Contact[];
   history: Record<string, HistoryEntry[]>;
 }
@@ -89,7 +89,6 @@ async function tx<T>(
 const getRaw = (k: string) =>
   tx<Uint8Array | undefined>("readonly", (s) => s.get(k) as IDBRequest<Uint8Array | undefined>);
 const putRaw = (k: string, v: Uint8Array) => tx("readwrite", (s) => s.put(v, k));
-const delRaw = (k: string) => tx("readwrite", (s) => s.delete(k));
 
 function need(): Vault {
   if (!vault) throw new Error("vault locked");
@@ -103,45 +102,58 @@ async function readRecord<T>(kind: string, id: string): Promise<T | null> {
   return JSON.parse(fromUtf8(v.open(kind, id, blob))) as T;
 }
 
-async function writeRecord(kind: string, id: string, value: unknown): Promise<void> {
-  const v = need();
-  await putRaw(`r:${v.index(kind, id)}`, v.seal(kind, id, utf8(JSON.stringify(value))));
+type Key = readonly [kind: string, id: string];
+interface Records {
+  /** The record, null when there is none; throws when it is damaged. Only the keys asked for. */
+  read<T>(kind: string, id: string): T | null;
+  write(kind: string, id: string, value: unknown): void;
+  remove(kind: string, id: string): void;
 }
 
 /**
- * Changes a record in one transaction, so two changes at once (messages arriving together, another
- * tab of hush) never undo each other.
+ * Reads the records of `keys`, then changes what `work` decides, all in one transaction: two
+ * changes at once (messages arriving together, another tab of hush) never undo each other.
  */
-async function updateRecord<T>(
-  kind: string,
-  id: string,
-  change: (old: T | null) => T,
-): Promise<void> {
+async function transact<T>(keys: Key[], work: (r: Records) => T): Promise<T> {
   const v = need();
-  const key = `r:${v.index(kind, id)}`;
+  const at = (kind: string, id: string) => `r:${v.index(kind, id)}`;
   const d = await db();
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<T>((resolve, reject) => {
     const t = d.transaction(STORE, "readwrite");
     const s = t.objectStore(STORE);
-    const get = s.get(key) as IDBRequest<Uint8Array | undefined>;
-    let failure: unknown = null;
-    get.onsuccess = () => {
-      try {
-        const old = get.result ? (JSON.parse(fromUtf8(v.open(kind, id, get.result))) as T) : null;
-        s.put(v.seal(kind, id, utf8(JSON.stringify(change(old)))), key);
-      } catch (e) {
-        failure = e;
-        t.abort();
-      }
+    const found = new Map<string, Uint8Array>();
+    const records: Records = {
+      read<R>(kind: string, id: string) {
+        const blob = found.get(at(kind, id));
+        return blob ? (JSON.parse(fromUtf8(v.open(kind, id, blob))) as R) : null;
+      },
+      write: (kind, id, value) =>
+        void s.put(v.seal(kind, id, utf8(JSON.stringify(value))), at(kind, id)),
+      remove: (kind, id) => void s.delete(at(kind, id)),
     };
-    t.oncomplete = () => resolve();
+    let result: T;
+    let failure: unknown = null;
+    for (const [i, key] of keys.entries()) {
+      const k = at(...key);
+      const get = s.get(k) as IDBRequest<Uint8Array | undefined>;
+      get.onsuccess = () => {
+        if (get.result) found.set(k, get.result);
+        if (i < keys.length - 1) return;
+        try {
+          result = work(records);
+        } catch (e) {
+          failure = e;
+          t.abort();
+        }
+      };
+    }
+    t.oncomplete = () => resolve(result);
     t.onabort = () => reject(failure ?? t.error);
   }).finally(() => d.close());
 }
 
-async function deleteRecord(kind: string, id: string): Promise<void> {
-  await delRaw(`r:${need().index(kind, id)}`);
-}
+const updateRecord = <T>(kind: string, id: string, change: (old: T | null) => T): Promise<void> =>
+  transact([[kind, id]], (r) => r.write(kind, id, change(r.read<T>(kind, id))));
 
 export type FileProblem = "version" | "damaged";
 
@@ -181,7 +193,7 @@ export async function initStore(): Promise<void> {
 }
 
 async function loadAll(): Promise<void> {
-  const me = await readRecord<{ seed: string; name: string }>("identity", "me");
+  const me = await readRecord<StoredIdentity>("identity", "me");
   identity.value = me ? hush().Identity.fromSeed(fromB64u(me.seed)) : null;
   const keys = (await readRecord<string[]>("index", "contacts")) ?? [];
   const list: Contact[] = [];
@@ -209,7 +221,7 @@ export async function createVault(passphrase: string): Promise<void> {
     throw new Error("VaultExists");
   }
   vault = res.vault;
-  await writeRecord("index", "contacts", []);
+  await updateRecord<string[]>("index", "contacts", (old) => old ?? []);
   vaultState.value = "unlocked";
   await loadAll();
 }
@@ -259,28 +271,49 @@ export async function changePassphrase(passphrase: string): Promise<void> {
 // ------------------------------------------------------------------------------------------
 // Identity and contacts
 
+interface StoredIdentity {
+  seed: string;
+  name: string;
+}
+
+/**
+ * Makes `id` the vault's identity, unless it has one already: another tab may have made it since
+ * this one was opened, and people know that one. Resolves with the vault's (`id` is freed if other).
+ */
+async function adoptIdentity(id: Identity, name: string): Promise<Identity> {
+  const stored = await transact([["identity", "me"]], (r) => {
+    const old = r.read<StoredIdentity>("identity", "me");
+    if (!old) r.write("identity", "me", { seed: toB64u(id.seed()), name });
+    return old;
+  });
+  // Made meanwhile in this tab: the same one, already in use.
+  const mine = identity.value ?? (stored ? hush().Identity.fromSeed(fromB64u(stored.seed)) : id);
+  if (mine !== id) id.free();
+  identity.value = mine;
+  return mine;
+}
+
 export async function ensureIdentity(name: string): Promise<Identity> {
-  if (identity.value) return identity.value;
-  const id = hush().Identity.generate();
-  await writeRecord("identity", "me", { seed: toB64u(id.seed()), name });
-  identity.value = id;
-  return id;
+  return identity.value ?? adoptIdentity(hush().Identity.generate(), name);
 }
 
 export async function saveContact(c: Contact): Promise<void> {
-  await writeRecord("contact", c.key, c);
-  // From the stored index, not this tab's list: another tab may have added contacts since.
-  await updateRecord<string[]>("index", "contacts", (old) => [
-    ...(old ?? []).filter((k) => k !== c.key),
-    c.key,
-  ]);
+  await transact([["index", "contacts"]], (r) => {
+    // The stored index, not this tab's list: another tab may have added contacts since.
+    const index = r.read<string[]>("index", "contacts") ?? [];
+    r.write("index", "contacts", [...index.filter((k) => k !== c.key), c.key]);
+    r.write("contact", c.key, c);
+  });
   contacts.value = [...contacts.value.filter((x) => x.key !== c.key), c];
 }
 
 export async function removeContact(key: string): Promise<void> {
-  await deleteRecord("contact", key);
-  await deleteRecord("history", key);
-  await updateRecord<string[]>("index", "contacts", (old) => (old ?? []).filter((k) => k !== key));
+  await transact([["index", "contacts"]], (r) => {
+    const index = (r.read<string[]>("index", "contacts") ?? []).filter((k) => k !== key);
+    r.write("index", "contacts", index);
+    r.remove("contact", key);
+    r.remove("history", key);
+  });
   contacts.value = contacts.value.filter((x) => x.key !== key);
 }
 
@@ -309,14 +342,14 @@ export async function removeHistory(key: string, id: string, mine: boolean): Pro
 }
 
 export async function clearHistory(key: string): Promise<void> {
-  await deleteRecord("history", key);
+  await transact([["contact", key]], (r) => r.remove("history", key));
 }
 
 // ------------------------------------------------------------------------------------------
 // Backups
 
 export async function snapshot(): Promise<Snapshot> {
-  const me = await readRecord<{ seed: string; name: string }>("identity", "me");
+  const me = await readRecord<StoredIdentity>("identity", "me");
   const history: Record<string, HistoryEntry[]> = {};
   for (const c of contacts.value) {
     const h = await loadHistory(c.key);
@@ -379,13 +412,8 @@ export async function importBackup(file: Uint8Array, passphrase: string): Promis
   let otherIdentity = false;
   if (snap.identity) {
     const theirs = hush().Identity.fromSeed(fromB64u(snap.identity.seed));
-    if (identity.value) {
-      otherIdentity = theirs.id !== identity.value.id;
-      theirs.free();
-    } else {
-      await writeRecord("identity", "me", snap.identity);
-      identity.value = theirs;
-    }
+    const { id } = theirs;
+    otherIdentity = (await adoptIdentity(theirs, snap.identity.name)).id !== id;
   }
   let n = 0;
   for (const c of snap.contacts) {

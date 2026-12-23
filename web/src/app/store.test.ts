@@ -7,6 +7,7 @@ import {
   type Contact,
   contacts,
   createVault,
+  ensureIdentity,
   eraseVault,
   exportBackup,
   type HistoryEntry,
@@ -119,6 +120,54 @@ describe("the vault keeps what was saved", () => {
   }, 30_000);
 });
 
+/** A backup file holding `who` as its identifier, and nothing else. */
+const backupOf = (who: Identity) =>
+  hush().backupExport(
+    "backup",
+    utf8(
+      JSON.stringify({
+        v: 1,
+        identity: { seed: toB64u(who.seed()), name: "" },
+        contacts: [],
+        history: {},
+      }),
+    ),
+  );
+
+describe("one identifier per vault, whatever the tab", () => {
+  test("a tab opened before the identifier existed takes it, and never replaces it", async () => {
+    await createVault(PASS);
+    const first = (await ensureIdentity("Ana")).id;
+    identity.value = null; // another tab, unlocked before that
+    expect((await ensureIdentity("Ana")).id).toBe(first);
+    lockVault();
+    await unlockVault(PASS);
+    expect(identity.peek()?.id).toBe(first);
+  }, 30_000);
+
+  test("asked for twice at once, it is made once", async () => {
+    await createVault(PASS);
+    const [a, b] = await Promise.all([ensureIdentity("Ana"), ensureIdentity("Ana")]);
+    const made = a.id;
+    expect(b.id).toBe(made);
+    lockVault();
+    await unlockVault(PASS);
+    expect(identity.peek()?.id).toBe(made);
+  }, 30_000);
+
+  test("a backup does not replace the identifier another tab made", async () => {
+    await createVault(PASS);
+    const first = (await ensureIdentity("Ana")).id;
+    identity.value = null;
+    const file = backupOf(hush().Identity.generate());
+    expect(await importBackup(file, "backup")).toEqual({ contacts: 0, otherIdentity: true });
+    expect(identity.peek()?.id).toBe(first);
+    lockVault();
+    await unlockVault(PASS);
+    expect(identity.peek()?.id).toBe(first);
+  }, 30_000);
+});
+
 describe("why a vault does not open", () => {
   test("a wrong passphrase, another version and damage are told apart", async () => {
     await createVault(PASS);
@@ -196,17 +245,7 @@ describe("backups", () => {
   test("another identifier in the backup is reported, and ours kept", async () => {
     await createVault(PASS);
     const theirs = hush().Identity.generate();
-    const file = hush().backupExport(
-      "backup",
-      utf8(
-        JSON.stringify({
-          v: 1,
-          identity: { seed: toB64u(theirs.seed()), name: "" },
-          contacts: [],
-          history: {},
-        }),
-      ),
-    );
+    const file = backupOf(theirs);
     expect(await importBackup(file, "backup")).toEqual({ contacts: 0, otherIdentity: false });
     expect(identity.value?.id).toBe(theirs.id);
     identity.value = hush().Identity.generate();
