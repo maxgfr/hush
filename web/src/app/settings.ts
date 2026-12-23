@@ -71,6 +71,7 @@ export function readSettings(raw: string | null): Settings {
 }
 
 function load(): Settings {
+  // Naming `localStorage` is enough to throw when the browser refuses the site any storage.
   try {
     return readSettings(localStorage.getItem(KEY));
   } catch {
@@ -78,9 +79,7 @@ function load(): Settings {
   }
 }
 
-export const settings = signal<Settings>(
-  typeof localStorage === "undefined" ? DEFAULT_SETTINGS : load(),
-);
+export const settings = signal<Settings>(load());
 
 /** What localStorage gets: everything but the TURN credential. */
 function persist(): boolean {

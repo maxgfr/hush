@@ -44,6 +44,26 @@ beforeEach(() => {
 });
 
 describe("settings on a shared origin", () => {
+  test("a browser that refuses storage opens the app with the defaults", async () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("denied", "SecurityError");
+      },
+    });
+    try {
+      // A second copy of the module, loaded as a page would.
+      const fresh = "./settings?refused";
+      const copy = (await import(fresh)) as typeof mod;
+      expect(copy.settings.value).toEqual(copy.DEFAULT_SETTINGS);
+      expect(copy.saveSettings({ name: "Ana" })).toBe(false);
+      expect(copy.settings.value.name).toBe("Ana");
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", before as PropertyDescriptor);
+    }
+  });
+
   test("a TURN credential saved in clear moves to the sealed store", async () => {
     expect(mod.settings.value.turn?.credential).toBe("s3cret");
     await mod.loadTurnCredential();
