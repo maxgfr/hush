@@ -222,6 +222,7 @@ function Requests(): JSX.Element | null {
 }
 
 export function ContactsScreen(): JSX.Element {
+  const [eraseFailed, setEraseFailed] = useState(false);
   const unlocked = vaultState.value === "unlocked";
   const list = [...contacts.value].sort((a, b) => contactLabel(a).localeCompare(contactLabel(b)));
   return (
@@ -273,14 +274,23 @@ export function ContactsScreen(): JSX.Element {
             class="btn btn-danger-ghost btn-small"
             onClick={() => {
               if (confirm(t("vaultDeleteConfirm"))) {
+                setEraseFailed(false);
                 contactsManager().stop();
-                void eraseVault();
+                eraseVault().catch(() => {
+                  contactsManager().watch();
+                  setEraseFailed(true);
+                });
               }
             }}
           >
             <Icon name="trash" size={16} />
             {t("vaultDelete")}
           </button>
+          {eraseFailed && (
+            <p class="error" role="alert">
+              {t("vaultDeleteFailed")}
+            </p>
+          )}
           <p class="faint center small">{myName() || ""}</p>
         </>
       )}

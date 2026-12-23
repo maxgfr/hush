@@ -214,6 +214,40 @@ describe("a history turned off stays off", () => {
   }, 30_000);
 });
 
+describe("erasing the vault", () => {
+  test("nothing of it is left, even while another tab holds the database open", async () => {
+    await createVault(PASS);
+    await saveContact(person("Bob"));
+    idb.held = true;
+    await eraseVault();
+    expect(vaultState.value).toBe("none");
+    expect(stored()?.size ?? 0).toBe(0);
+    await initStore();
+    expect(vaultState.value).toBe("none");
+  }, 30_000);
+
+  test("a browser that refuses is reported, and the vault is still there", async () => {
+    await createVault(PASS);
+    await saveContact(person("Bob"));
+    idb.refuses = true;
+    expect(await failure(eraseVault())).toBe("refused");
+    expect(vaultState.value).toBe("unlocked");
+    expect(contacts.value.map((c) => c.name)).toEqual(["Bob"]);
+    idb.refuses = false;
+    await eraseVault();
+    expect(vaultState.value).toBe("none");
+  }, 30_000);
+
+  test("a tab still unlocked writes nothing back", async () => {
+    await createVault(PASS);
+    await saveContact(person("Bob"));
+    idb.held = true;
+    stored().clear(); // erased in another tab
+    expect(await failure(saveContact(person("Eve")))).toBe("no vault");
+    expect(stored().size).toBe(0);
+  }, 30_000);
+});
+
 describe("why a vault does not open", () => {
   test("a wrong passphrase, another version and damage are told apart", async () => {
     await createVault(PASS);

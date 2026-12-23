@@ -27,7 +27,7 @@ class FakeTransaction {
   constructor(
     private readonly idb: FakeIndexedDB,
     private readonly name: string,
-    write: boolean,
+    private readonly write: boolean,
   ) {
     const before = write ? idb.writes : Promise.resolve();
     const done = before.then(() => this.play());
@@ -58,6 +58,7 @@ class FakeTransaction {
           return put(value, key)(data);
         }),
       delete: (key: string) => add((data) => void data.delete(key)),
+      clear: () => add((data) => void data.clear()),
     };
   }
 
@@ -76,6 +77,10 @@ class FakeTransaction {
       }
       await later();
     }
+    if (this.write && this.idb.refuses) {
+      this.error = new DOMException("refused", "UnknownError");
+      this.aborted = true;
+    }
     if (!this.aborted && this.wrote && this.idb.full) {
       this.error = new DOMException("full", "QuotaExceededError");
       this.aborted = true;
@@ -93,6 +98,10 @@ export class FakeIndexedDB {
   readonly databases = new Map<string, Map<string, unknown>>();
   writes: Promise<void> = Promise.resolve();
   full = false;
+  /** Another tab has the database open: deleting it waits for that tab. */
+  held = false;
+  /** The browser fails every write and deletion. */
+  refuses = false;
 
   open(name: string): FakeRequest {
     const req = new FakeRequest();
@@ -114,8 +123,12 @@ export class FakeIndexedDB {
 
   deleteDatabase(name: string): FakeRequest {
     const req = new FakeRequest();
-    this.databases.delete(name);
-    void later().then(() => req.onsuccess?.());
+    if (!this.held && !this.refuses) this.databases.delete(name);
+    void later().then(() => {
+      if (this.refuses) req.onerror?.();
+      else if (this.held) req.onblocked?.();
+      else req.onsuccess?.();
+    });
     return req;
   }
 }

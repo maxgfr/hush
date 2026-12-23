@@ -133,20 +133,25 @@ async function transact<T>(keys: Key[], work: (r: Records) => T): Promise<T> {
     };
     let result: T;
     let failure: unknown = null;
-    for (const [i, key] of keys.entries()) {
+    for (const key of keys) {
       const k = at(...key);
       const get = s.get(k) as IDBRequest<Uint8Array | undefined>;
       get.onsuccess = () => {
         if (get.result) found.set(k, get.result);
-        if (i < keys.length - 1) return;
-        try {
-          result = work(records);
-        } catch (e) {
-          failure = e;
-          t.abort();
-        }
       };
     }
+    // Asked for last, so answered last.
+    const header = s.get(HEADER);
+    header.onsuccess = () => {
+      try {
+        // Erased in another tab: what this one still holds must not be written again.
+        if (!header.result) throw new Error("no vault");
+        result = work(records);
+      } catch (e) {
+        failure = e;
+        t.abort();
+      }
+    };
     t.oncomplete = () => resolve(result);
     t.onabort = () => reject(failure ?? t.error);
   }).finally(() => d.close());
@@ -260,13 +265,16 @@ export function lockVault(): void {
   vaultState.value = "locked";
 }
 
+/** Rejects, the vault still there and as open as it was, if the browser would not erase it. */
 export async function eraseVault(): Promise<void> {
+  // Emptied first: another tab reading the vault can put off the deletion of its database, not this.
+  await tx("readwrite", (s) => s.clear());
   lockVault();
+  vaultState.value = "none";
   await new Promise<void>((resolve) => {
     const req = indexedDB.deleteDatabase(DB);
     req.onsuccess = req.onerror = req.onblocked = () => resolve();
   });
-  vaultState.value = "none";
 }
 
 export async function changePassphrase(passphrase: string): Promise<void> {

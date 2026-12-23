@@ -94,7 +94,7 @@ export function VaultGate(): JSX.Element {
           onClick={() => {
             if (!window.confirm(t("vaultDeleteConfirm"))) return;
             setError(null);
-            void eraseVault();
+            eraseVault().catch(() => setError(t("vaultDeleteFailed")));
           }}
         >
           <Icon name="trash" size={16} />

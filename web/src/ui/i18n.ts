@@ -137,6 +137,8 @@ const fr = {
     "Le coffre est endommagé : aucun mot de passe ne l'ouvrira. Effacez-le, puis importez une sauvegarde.",
   vaultWorking: "Chiffrement…",
   vaultDelete: "Effacer le coffre",
+  vaultDeleteFailed:
+    "Ce navigateur n'a pas pu effacer le coffre : il est toujours là. Fermez les autres onglets de hush, puis réessayez.",
   vaultDeleteConfirm:
     "Effacer définitivement le coffre de cet appareil ? Pensez à faire une sauvegarde.",
   noContacts:
@@ -353,6 +355,8 @@ const en: Record<Key, string> = {
   vaultDamaged: "The vault is damaged: no passphrase will open it. Erase it, then import a backup.",
   vaultWorking: "Encrypting…",
   vaultDelete: "Erase the vault",
+  vaultDeleteFailed:
+    "This browser could not erase the vault: it is still there. Close the other hush tabs, then try again.",
   vaultDeleteConfirm: "Permanently erase the vault from this device? Make a backup first.",
   noContacts: "No contacts. After a verified conversation, choose “Save contact”.",
   connect: "Talk",
