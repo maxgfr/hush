@@ -12,7 +12,12 @@ val keystore: String? = System.getenv("HUSH_ANDROID_KEYSTORE")
 
 android {
     namespace = "io.github.maxgfr.hush"
-    compileSdk = 37
+    // Compose 1.13 (compose-bom 2026.12) builds against Android 37.1 or later.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.maxgfr.hush"
