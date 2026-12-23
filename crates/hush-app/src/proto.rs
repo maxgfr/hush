@@ -256,6 +256,12 @@ mod tests {
         let h = parse_hello(br#"{"v":1,"name":"x","sdp":"s"}"#).unwrap();
         assert_eq!(h.sdp.as_deref(), Some("s"));
         assert!(parse_hello(br#"{"v":2}"#).is_none());
+        // A message's length counts characters, as the web app does: an emoji is one.
+        for one in ["a", "\u{e9}", "\u{1f98a}"] {
+            let msg = |n| json!({"t": "msg", "id": "abcdefgh", "ts": 1, "text": one.repeat(n)}).to_string();
+            assert!(parse_chat(msg(MAX_TEXT).as_bytes()).is_some());
+            assert!(parse_chat(msg(MAX_TEXT + 1).as_bytes()).is_none());
+        }
         let p = parse_chat(
             br#"{"t":"file","id":"abcdefgh12345678","ts":1,"name":"a.jpg","size":3,"mime":"image/jpeg","sha256":"0000000000000000000000000000000000000000000000000000000000000000","path":"album/a.jpg"}"#,
         );

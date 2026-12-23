@@ -177,6 +177,7 @@ rights.
 
 
 - `id` is 16 base64url characters.
+- `text` is at most 16,000 characters (Unicode code points: an emoji is one, or a few when it joins several). A longer text goes as several messages. The web app cuts at 16,000 UTF-16 units, because its earlier versions refused more.
 - `ttl` is in seconds (at most 30 days) and both sides delete the message when it runs out.
 - The receiver checks the SHA-256, then sends `file-end`.
 - `path` places a file of a folder (`album/2024/a.jpg`): `/`-separated, no empty, `.` or `..` component, no backslash or control character, at most 1024 bytes. Receivers recreate the folders under their download folder, each name made safe, never through a symbolic link and never replacing a file.

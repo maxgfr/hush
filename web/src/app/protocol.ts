@@ -49,9 +49,13 @@ export type ChatMessage =
   /** Where the sealed copy waits; `k` (the file key) only ever travels inside the session. */
   | { t: "file-drop"; id: string; hdr: string; srv: string[]; k: string };
 
+/** Longest message, in characters (Unicode code points), as in the native engine. */
 export const MAX_TEXT = 16_000;
 
-/** A long text as messages of at most `max` characters, cut at a line or a space when there is one. */
+/**
+ * A long text as messages, cut at a line or a space when there is one. `max` counts JavaScript's
+ * string units here, never fewer than the characters: earlier web versions refused more.
+ */
 export function splitText(text: string, max = MAX_TEXT): string[] {
   const parts: string[] = [];
   let rest = text;
@@ -75,7 +79,13 @@ const MAX_CARD_B64 = 18_550;
 export const MAX_NAME = 64;
 export const MAX_FILE = 4 * 1024 * 1024 * 1024;
 
-const isStr = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+/**
+ * A string of at most `max` characters, counted as the native engine does (`str_max` in the core of
+ * the apps): an emoji is one, though JavaScript stores it as two units.
+ */
+const isStr = (v: unknown, max: number): v is string =>
+  typeof v === "string" &&
+  (v.length <= max || (v.length <= 2 * max && Array.from(v).length <= max));
 const isId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{8,32}$/.test(v);
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const isTtl = (v: unknown) => v === undefined || (isNum(v) && v <= 30 * 86_400);

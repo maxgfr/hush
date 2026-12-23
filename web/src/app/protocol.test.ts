@@ -7,6 +7,7 @@ import {
   decodeCtrl,
   decodeHello,
   encodeChunk,
+  MAX_TEXT,
   newId,
 } from "./protocol";
 
@@ -32,6 +33,15 @@ describe("application protocol", () => {
     expect(decodeChat(json({ t: "nope" }))).toBeNull();
     expect(decodeChat(utf8("not json"))).toBeNull();
     expect(decodeChat(json([1, 2]))).toBeNull();
+  });
+
+  test("a message's length counts characters, as the native engine does", () => {
+    const msg = (text: string) => decodeChat(json({ t: "msg", id: newId(), ts: 1, text }));
+    for (const one of ["a", "é", "🦊"]) {
+      const longest = one.repeat(MAX_TEXT);
+      expect(msg(longest)).toMatchObject({ text: longest });
+      expect(msg(`${longest}${one}`)).toBeNull();
+    }
   });
 
   test("file offers sanitize names and types", () => {
