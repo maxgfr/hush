@@ -126,6 +126,32 @@ export async function loadTurnCredential(): Promise<void> {
 }
 
 /**
+ * Takes over what another tab just saved: this one would otherwise write its older copy back over
+ * it with the next change ("always go through TURN" would go off by itself).
+ */
+export function followOtherTabs(target: EventTarget): void {
+  target.addEventListener("storage", (e) => {
+    if ((e as StorageEvent).key !== KEY) return;
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(KEY);
+    } catch {
+      // Storage refused since: keep what this tab has.
+    }
+    // Cleared, not changed: what this tab holds is the last copy.
+    if (raw === null) return;
+    const { turn } = settings.value;
+    const next = readSettings(raw);
+    // The credential is not in there: ours is still good for the same login.
+    if (turn && next.turn?.url === turn.url && next.turn.username === turn.username)
+      next.turn = turn;
+    settings.value = next;
+    void loadTurnCredential();
+  });
+}
+if (typeof window !== "undefined") followOtherTabs(window);
+
+/**
  * Test and dev overrides: `?relay=ws://…&tracker=…&nostun` (used by the e2e suite). Only on
  * localhost: on the real site, a crafted link could otherwise send all of someone's signaling
  * to one relay of the sender's choosing.

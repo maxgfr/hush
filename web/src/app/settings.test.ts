@@ -100,6 +100,29 @@ describe("settings on a shared origin", () => {
   });
 });
 
+describe("two tabs of hush", () => {
+  test("a change made in one is not undone by the next change in the other", async () => {
+    store.set(KEY, JSON.stringify(mod.DEFAULT_SETTINGS));
+    const other = "./settings?other";
+    const there = (await import(other)) as typeof mod;
+    const here = new EventTarget();
+    mod.settings.value = { ...mod.DEFAULT_SETTINGS, turn: { ...turn, credential: "in use" } };
+    mod.saveSettings({});
+    there.settings.value = mod.readSettings(store.get(KEY) ?? null);
+    mod.followOtherTabs(here);
+
+    there.saveSettings({ relayOnly: true });
+    here.dispatchEvent(Object.assign(new Event("storage"), { key: KEY }));
+    expect(mod.settings.value.relayOnly).toBe(true);
+    expect(mod.settings.value.turn?.credential).toBe("in use");
+    mod.saveSettings({ name: "Ana" });
+    expect(mod.readSettings(store.get(KEY) ?? null)).toMatchObject({
+      name: "Ana",
+      relayOnly: true,
+    });
+  });
+});
+
 describe("stored settings another page may have written", () => {
   test("a value of the wrong type falls back to its default, the others stay", () => {
     const raw = { name: "Ana", relays: "wss://x", trackers: null, stun: [1], ttl: "30", turn: {} };
