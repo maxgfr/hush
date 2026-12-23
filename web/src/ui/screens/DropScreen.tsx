@@ -23,6 +23,15 @@ const active = signal<OutgoingDrop | null>(null);
 /** The files chosen so far: they are still there after a detour (unlocking the contacts). */
 const draft = signal<DropEntry[]>([]);
 
+// Files dropped on the home screen are the latest choice. They become the draft at once: left in
+// the view, they came back after being sent, and an older draft after a detour.
+effect(() => {
+  const v = view.value;
+  if (v.name !== "drop" || !v.entries) return;
+  if (v.entries.length) draft.value = v.entries;
+  view.value = { name: "drop" };
+});
+
 const warn = (e: Event) => e.preventDefault();
 // Closing the page now would stop the transfer, or leave a link that leads nowhere.
 effect(() => {
@@ -98,14 +107,9 @@ function Picker(props: { onAdd: (e: DropEntry[]) => void; big?: boolean }): JSX.
   );
 }
 
-function Compose(props: { initial: DropEntry[] }): JSX.Element {
-  const [entries, setFiles] = useState<DropEntry[]>(
-    props.initial.length ? props.initial : draft.value,
-  );
-  const setEntries = (next: DropEntry[]) => {
-    draft.value = next;
-    setFiles(next);
-  };
+function Compose(): JSX.Element {
+  const entries = draft.value;
+  const setEntries = (next: DropEntry[]) => (draft.value = next);
   const [ttlMin, setTtlMin] = useState(1440);
   const [once, setOnce] = useState(false);
   const [pass, setPass] = useState("");
@@ -439,8 +443,6 @@ function Sending(props: { drop: OutgoingDrop }): JSX.Element {
 }
 
 export function DropScreen(): JSX.Element {
-  const v = view.value;
-  const initial = v.name === "drop" ? (v.entries ?? []) : [];
   const drop = active.value;
   return (
     <main class="page narrow">
@@ -456,7 +458,7 @@ export function DropScreen(): JSX.Element {
         <h1 class="title">{t("sendFiles")}</h1>
         <span />
       </header>
-      {drop ? <Sending drop={drop} /> : <Compose initial={initial} />}
+      {drop ? <Sending drop={drop} /> : <Compose />}
     </main>
   );
 }

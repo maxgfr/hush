@@ -2,13 +2,55 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { BASE, close, open, person, unzip } from "./helpers";
 
 // Chromium hides host IPs behind mDNS names, which CI runners cannot resolve.
 test.use({ launchOptions: { args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] } });
 
 const sha = (b: Buffer | Uint8Array) => createHash("sha256").update(b).digest("hex");
+
+/** Drops a file on the home screen, as from the desktop. */
+async function dropOnHome(page: Page, name: string): Promise<void> {
+  const files = await page.evaluateHandle((name) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["x"], name, { type: "text/plain" }));
+    return dt;
+  }, name);
+  await page.dispatchEvent("main.home", "drop", { dataTransfer: files });
+}
+
+test("files dropped on the home screen are the ones kept, after a detour too", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice", { blossomOn: false });
+  const { page } = alice;
+  const list = page.locator(".drop-list li");
+  await open(alice);
+  await page.getByTestId("home-send-files").click();
+  await page
+    .getByTestId("drop-files")
+    .setInputFiles({ name: "first.txt", mimeType: "text/plain", buffer: Buffer.from("1") });
+  await expect(list).toContainText(["first.txt"]);
+  await page.getByRole("button", { name: "Back" }).click();
+  await dropOnHome(page, "second.txt");
+  await expect(list).toContainText(["second.txt"]);
+  await expect(list).toHaveCount(1);
+  // Contacts and back: still the latest choice.
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Contacts" }).click();
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByTestId("home-send-files").click();
+  await expect(list).toContainText(["second.txt"]);
+  await expect(list).toHaveCount(1);
+  // Sent, they are not proposed again.
+  await page.getByTestId("drop-send").click();
+  await expect(page.getByTestId("drop-link")).toBeVisible();
+  await page.getByRole("button", { name: "Send more files" }).click();
+  await expect(page.getByTestId("dropzone")).toBeVisible();
+  await expect(list).toHaveCount(0);
+  await close(alice);
+});
 
 test("a folder dropped between two browsers goes peer to peer while both are there", async ({
   browser,
