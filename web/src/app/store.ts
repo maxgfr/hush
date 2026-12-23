@@ -42,7 +42,7 @@ export interface HistoryEntry {
   expiresAt?: number;
 }
 
-/** What a backup file contains (also written by `hush backup export`). */
+/** What a backup file contains (`hush backup rekey` writes the same). */
 export interface Snapshot {
   v: 1;
   identity: StoredIdentity | null;

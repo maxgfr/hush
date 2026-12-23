@@ -157,7 +157,7 @@
     <string name="display_name_hint">Montré à vos correspondants. Facultatif.</string>
 
     <string name="backup">Sauvegarde</string>
-    <string name="backup_intro">Un fichier chiffré contenant votre identifiant, vos contacts et l\'historique gardé. Il s\'ouvre ici ou avec la CLI (hush backup import).</string>
+    <string name="backup_intro">Un fichier chiffré contenant votre identifiant, vos contacts et l\'historique gardé. Il s\'ouvre ici ou avec la CLI (hush backup inspect).</string>
     <string name="backup_export">Exporter une sauvegarde</string>
     <string name="backup_import">Importer une sauvegarde</string>
     <string name="backup_password">Mot de passe de la sauvegarde</string>

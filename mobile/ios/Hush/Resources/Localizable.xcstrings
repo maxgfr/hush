@@ -194,13 +194,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "An encrypted file with your identifier, contacts and kept history. It opens here, in the web app or with the CLI (hush backup import)."
+            "value": "An encrypted file with your identifier, contacts and kept history. It opens here, in the web app or with the CLI (hush backup inspect)."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Un fichier chiffré contenant votre identifiant, vos contacts et l'historique gardé. Il s'ouvre ici, dans l'application web ou avec la CLI (hush backup import)."
+            "value": "Un fichier chiffré contenant votre identifiant, vos contacts et l'historique gardé. Il s'ouvre ici, dans l'application web ou avec la CLI (hush backup inspect)."
           }
         }
       }

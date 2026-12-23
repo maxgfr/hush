@@ -178,7 +178,7 @@ const fr = {
   // Backup
   backup: "Sauvegarde",
   backupIntro:
-    "Un fichier chiffré contenant votre identifiant, vos contacts et l'historique gardé. Il s'ouvre ici ou avec la CLI (hush backup import).",
+    "Un fichier chiffré contenant votre identifiant, vos contacts et l'historique gardé. Il s'ouvre ici ou avec la CLI (hush backup inspect).",
   backupExport: "Exporter une sauvegarde",
   backupImport: "Importer une sauvegarde",
   backupPassword: "Mot de passe de la sauvegarde",
@@ -391,7 +391,7 @@ const en: Record<Key, string> = {
   displayNameHint: "Shown to the people you talk to. Optional.",
   backup: "Backup",
   backupIntro:
-    "An encrypted file with your identifier, contacts and kept history. It opens here or with the CLI (hush backup import).",
+    "An encrypted file with your identifier, contacts and kept history. It opens here or with the CLI (hush backup inspect).",
   backupExport: "Export a backup",
   backupImport: "Import a backup",
   backupPassword: "Backup passphrase",
