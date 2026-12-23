@@ -33,17 +33,20 @@ effect(() => {
 });
 
 const warn = (e: Event) => e.preventDefault();
-// Closing the page now would stop the transfer, or leave a link that leads nowhere.
-effect(() => {
-  const d = active.value;
-  const phase = d?.phase.value;
-  const direct = d && !d.sealedToPeople && (d.opts.p2pOnly || d.copyUnavailable.value);
-  const needed =
+/** Leaving this drop now would stop its transfer, or leave a link that leads nowhere. */
+function unfinished(d: OutgoingDrop): boolean {
+  const phase = d.phase.value;
+  const direct = !d.sealedToPeople && (d.opts.p2pOnly || d.copyUnavailable.value);
+  return (
     phase === "sealing" ||
     phase === "uploading" ||
     (phase === "ready" &&
-      (d?.peer.value === "sending" || (direct && d.peer.value === "none" && !!d.url.value)));
-  if (needed) window.addEventListener("beforeunload", warn);
+      (d.peer.value === "sending" || (direct && d.peer.value === "none" && !!d.url.value)))
+  );
+}
+effect(() => {
+  const d = active.value;
+  if (d && unfinished(d)) window.addEventListener("beforeunload", warn);
   else window.removeEventListener("beforeunload", warn);
 });
 
@@ -348,6 +351,7 @@ function Sending(props: { drop: OutgoingDrop }): JSX.Element {
   };
   const p2pOnly = (d.opts.p2pOnly || d.copyUnavailable.value) && !d.sealedToPeople;
   const again = () => {
+    if (unfinished(d) && !confirm(t("dropLeaveConfirm"))) return;
     if (phase === "sealing" || phase === "uploading") void d.cancel();
     else d.close();
     active.value = null;

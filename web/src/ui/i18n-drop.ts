@@ -41,6 +41,8 @@ const fr = {
   copyDeleted: "Supprimé des serveurs",
   cancelSend: "Annuler l'envoi",
   sendMore: "Envoyer d'autres fichiers",
+  dropLeaveConfirm:
+    "Ces fichiers ne sont pas encore livrés. Arrêter leur envoi ? Leur lien peut cesser de fonctionner.",
   sealedLinkHint:
     "Ce lien ne contient aucune clé : seules les personnes choisies peuvent l'ouvrir, avec leur identité. Il peut circuler n'importe où.",
   dropOnceShort: "supprimé après le premier téléchargement",
@@ -123,6 +125,8 @@ const en: Record<DropKey, string> = {
   copyDeleted: "Deleted from the servers",
   cancelSend: "Cancel",
   sendMore: "Send more files",
+  dropLeaveConfirm:
+    "These files are not delivered yet. Stop sending them? Their link may stop working.",
   sealedLinkHint:
     "This link holds no key: only the people you chose can open it, with their identity. It can travel anywhere.",
   dropOnceShort: "deleted after the first download",

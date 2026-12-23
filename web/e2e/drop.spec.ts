@@ -467,6 +467,18 @@ test("the sender's address bar is the share link without joining its own drop", 
   await alice.page.getByTestId("home-send-files").click();
   await expect.poll(() => new URL(alice.page.url()).hash).toBe(hash);
 
+  // Nobody has the files yet: starting another drop would break the link, so it asks first.
+  const asked: string[] = [];
+  alice.page.removeAllListeners("dialog");
+  alice.page.once("dialog", (d) => {
+    asked.push(d.message());
+    void d.dismiss();
+  });
+  await alice.page.getByRole("button", { name: "Send more files" }).click();
+  expect(asked).toEqual([
+    "These files are not delivered yet. Stop sending them? Their link may stop working.",
+  ]);
+
   // Use the actual browser URL, not the text in the share card.
   await bob.page.goto(alice.page.url());
   await expect(bob.page.getByText("address.txt")).toBeVisible();
