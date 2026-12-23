@@ -83,14 +83,21 @@ async function walk(entry: FsEntry, out: DropEntry[]): Promise<void> {
 
 /** Files and folders dropped on the page. */
 export async function entriesFromDrop(dt: DataTransfer): Promise<DropEntry[]> {
-  const roots: FsEntry[] = [];
+  // Everything is taken from the drop before the first wait: it is emptied right after.
+  // A file is taken as such, not through its entry: Safari hands out entries it then
+  // refuses to read (a file dragged from another app), which lost the whole drop.
+  const roots: (File | FsEntry)[] = [];
   for (const i of Array.from(dt.items)) {
     if (i.kind !== "file") continue;
     const e = (i as unknown as { webkitGetAsEntry?(): FsEntry | null }).webkitGetAsEntry?.();
-    if (e) roots.push(e);
+    const root = e?.isDirectory ? e : (i.getAsFile() ?? e);
+    if (root) roots.push(root);
   }
   if (roots.length === 0) return entriesFromFiles(dt.files);
   const out: DropEntry[] = [];
-  for (const r of roots) await walk(r, out);
+  for (const r of roots) {
+    if (r instanceof File) out.push({ file: r, path: r.name });
+    else await walk(r, out);
+  }
   return finish(out);
 }
