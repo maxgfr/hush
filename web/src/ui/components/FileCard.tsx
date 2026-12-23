@@ -38,6 +38,7 @@ export function FileCard(props: { chat: Chat; file: FileItem }): JSX.Element {
         {(state === "done" || state === "sent") && url && (
           <a class="btn btn-small" href={url} download={f.name}>
             <Icon name="download" size={16} />
+            {t("save")}
           </a>
         )}
       </div>
