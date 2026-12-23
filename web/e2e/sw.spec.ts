@@ -26,7 +26,7 @@ test("the service worker refuses a poisoned cache", async ({ browser }) => {
     await (await caches.open(key)).put(new URL("./", location.href).href, res);
   });
   await page.reload();
-  await expect(page).toHaveTitle("hush");
+  await expect(page).toHaveTitle(/^hush: private encrypted chat/);
   await expect(page.locator("#pwned")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "New conversation" })).toBeVisible();
   // The tampered cache is gone.
@@ -36,7 +36,7 @@ test("the service worker refuses a poisoned cache", async ({ browser }) => {
   await ctx.close();
 });
 
-test("the service worker does not answer move.html with the app", async ({ browser }) => {
+test("the service worker leaves the pages outside the app to the network", async ({ browser }) => {
   const ctx = await browser.newContext({ locale: "en-US" });
   const page = await ctx.newPage();
   await page.goto(`${BASE}/`);
@@ -45,6 +45,8 @@ test("the service worker does not answer move.html with the app", async ({ brows
   await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
   await page.goto(`${BASE}/move.html`);
   await expect(page).toHaveTitle("Bring your data here");
+  await page.goto(`${BASE}/about/`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^Talk once, privately/);
   await ctx.close();
 });
 
@@ -80,6 +82,6 @@ test("the service worker ignores a cached redirect around the genuine shell", as
   expect(new URL(page.url()).pathname).not.toContain("pwned");
   await page.reload();
   expect(new URL(page.url()).pathname).not.toContain("pwned");
-  await expect(page).toHaveTitle("hush");
+  await expect(page).toHaveTitle(/^hush: private encrypted chat/);
   await ctx.close();
 });

@@ -3,11 +3,55 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>hush</title>
+    <title>hush: private encrypted chat by link, with no account</title>
+    <meta name="description" content="Create a link, send it, talk. Messages and files are end-to-end encrypted with post-quantum cryptography, and the keys are erased when the conversation ends." />
+    <link rel="canonical" href="https://hush.maxgfr.fr/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="hush" />
+    <meta property="og:title" content="hush: private encrypted chat by link, with no account" />
+    <meta property="og:description" content="Create a link, send it, talk. Messages and files are end-to-end encrypted with post-quantum cryptography, and the keys are erased when the conversation ends." />
+    <meta property="og:url" content="https://hush.maxgfr.fr/" />
+    <meta property="og:image" content="https://hush.maxgfr.fr/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content="en_US" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "hush",
+        "url": "https://hush.maxgfr.fr/",
+        "description": "Create a link, send it, talk. Messages and files are end-to-end encrypted with post-quantum cryptography, and the keys are erased when the conversation ends.",
+        "image": "https://hush.maxgfr.fr/og.png",
+        "applicationCategory": "CommunicationApplication",
+        "operatingSystem": "Any",
+        "inLanguage": ["en", "fr"],
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "EUR"
+        },
+        "sameAs": "https://github.com/maxgfr/hush",
+        "author": {
+          "@type": "Person",
+          "name": "Maxime Golfier",
+          "url": "https://maxgfr.fr/"
+        }
+      }
+    </script>
     <link rel="stylesheet" href="./src/ui/styles/app.css" />
     <script type="module" src="./src/main.tsx"></script>
   </head>
   <body>
     <div id="app"></div>
+    <noscript>
+      <h1>hush: private encrypted chat by link</h1>
+      <p>
+        Create a link, send it, talk. When the conversation ends, the keys are erased. hush runs in
+        your browser and needs JavaScript. <a href="./about/">Read how it works</a>.
+      </p>
+    </noscript>
   </body>
 </html>

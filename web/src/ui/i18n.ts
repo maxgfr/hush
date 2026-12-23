@@ -2,6 +2,8 @@
 import { signal } from "@preact/signals";
 
 const fr = {
+  homeTitle: "hush : messagerie privée et chiffrée par lien, sans compte",
+  about: "À propos",
   tagline: "Parlez sans laisser de trace.",
   noServer: "Aucun serveur, aucun compte, rien de conservé",
   reset: "Réinitialiser",
@@ -227,6 +229,8 @@ const fr = {
 export type Key = keyof typeof fr;
 
 const en: Record<Key, string> = {
+  homeTitle: "hush: private encrypted chat by link, with no account",
+  about: "About",
   tagline: "Talk without leaving a trace.",
   noServer: "No server, no account, nothing kept",
   reset: "Reset",

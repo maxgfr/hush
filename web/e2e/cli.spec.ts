@@ -49,9 +49,7 @@ const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 test("hush new prints a link the web app opens", async () => {
   const p = run(["new", "--base", "https://hush.maxgfr.fr/"]);
   expect(await p.exited).toBe(0);
-  expect(p.out[0]).toMatch(
-    /^https:\/\/hush\.maxgfr\.fr\/#3\.s\.[A-Za-z0-9_-]{43}\.[0-9a-z]+$/,
-  );
+  expect(p.out[0]).toMatch(/^https:\/\/hush\.maxgfr\.fr\/#3\.s\.[A-Za-z0-9_-]{43}\.[0-9a-z]+$/);
 });
 
 test("a browser and the CLI chat: same emojis, messages both ways, ending erases", async ({

@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { go } from "../../app/state";
 import { contacts, vaultState } from "../../app/store";
 import { entriesFromDrop } from "../../drop/entries";
@@ -9,6 +9,10 @@ import { lang, setLang, t } from "../i18n";
 export function Home(): JSX.Element {
   const n = contacts.value.length;
   const [over, setOver] = useState(false);
+  const title = t("homeTitle");
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
   return (
     // Files dropped anywhere on the page start a drop.
     <main
@@ -105,6 +109,14 @@ export function Home(): JSX.Element {
       </ul>
 
       <footer class="footer">
+        <a
+          href={lang.value === "fr" ? "./about/fr/" : "./about/"}
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {t("about")}
+        </a>
+        <span aria-hidden="true">·</span>
         <a
           href="https://github.com/maxgfr/hush/blob/main/SECURITY.md"
           rel="noopener noreferrer"

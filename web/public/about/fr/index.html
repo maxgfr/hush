@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Messagerie privée par lien, sans compte ni numéro : hush</title>
+<meta name="description" content="Ce que fait hush, comment une conversation commence et se termine, l’envoi de fichiers par lien, ce que voient les relais, et les cas où il ne vous protège pas.">
+<link rel="canonical" href="https://hush.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="en" href="https://hush.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://hush.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://hush.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="hush">
+<meta property="og:title" content="Messagerie privée par lien, sans compte ni numéro : hush">
+<meta property="og:description" content="Ce que fait hush, comment une conversation commence et se termine, l’envoi de fichiers par lien, ce que voient les relais, et les cas où il ne vous protège pas.">
+<meta property="og:url" content="https://hush.maxgfr.fr/about/fr/">
+<meta property="og:image" content="https://hush.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="fr_FR">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"hush","url":"https://hush.maxgfr.fr/","description":"Ce que fait hush, comment une conversation commence et se termine, l’envoi de fichiers par lien, ce que voient les relais, et les cas où il ne vous protège pas.","image":"https://hush.maxgfr.fr/og.png","applicationCategory":"CommunicationApplication","operatingSystem":"Any","inLanguage":["en","fr"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/hush","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../../icons/icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#5d4dbe;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#5d4dbe 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../../icons/icon.svg" alt="" width="40" height="40"><a class="name" href="../../">hush</a><a class="lang" hreflang="en" lang="en" href="../">In English</a></header>
+<main>
+<h1>Une conversation privée, puis plus rien</h1>
+<p>hush ouvre une conversation chiffrée entre deux personnes, ou jusqu’à seize, à partir d’un lien. Personne ne s’inscrit ni ne donne son numéro. Quand vous terminez, les clés et les messages sont effacés des deux côtés.</p>
+<p>C’est utile pour transmettre un mot de passe, poser une question délicate à un collègue, envoyer un document à quelqu’un à qui vous n’écrirez qu’une fois, ou parler avec une personne qui n’utilise pas la même messagerie que vous.</p>
+<p><a class="open" href="../../">Ouvrir hush</a></p>
+<h2>Du lien au dernier message</h2>
+<p>Vous créez un lien et l’envoyez comme vous voulez. Il expire au bout du temps choisi, de dix minutes à sept jours. Un lien à deux sert à la première personne qui l’ouvre ; une autre apprendrait qu’il a déjà été utilisé. Vous pouvez y ajouter un mot de passe, à donner par un autre moyen, au téléphone par exemple.</p>
+<p>Une fois la connexion faite, les deux écrans affichent cinq emojis. Comparez-les de vive voix ou en personne. S’ils sont identiques, personne ne s’est glissé entre vous. Les messages peuvent disparaître après un délai que vous réglez, de trente secondes à une semaine.</p>
+<h2>Envoyer des fichiers</h2>
+<p>hush envoie aussi des fichiers et des dossiers, jusqu’à 4 Go. Si l’autre personne est en ligne, ils passent directement d’un navigateur à l’autre. Sinon, une copie chiffrée attend sur des serveurs publics jusqu’à l’expiration du lien, et vous pouvez fermer la page dès qu’elle annonce que la copie est prête. Vous pouvez refuser cette copie : le lien ne marche alors que tant que votre page reste ouverte.</p>
+<h2>Ce qui est gardé, et qui voit quoi</h2>
+<p>Par défaut, rien n’est enregistré. Si vous voulez des contacts ou un historique, vous créez un coffre protégé par un mot de passe que vous seul connaissez.</p>
+<p>Les deux appareils se trouvent grâce à des relais publics. Ceux-ci voient des adresses IP, des heures et des données chiffrées, jamais le contenu. Lors d’une connexion directe, l’appareil de l’autre personne connaît votre adresse IP, sauf si vous l’interdisez dans les paramètres, ce qui demande un relais TURN.</p>
+<h2>Le chiffrement</h2>
+<p>L’échange de clés combine ML-KEM-1024, une norme conçue pour résister aux ordinateurs quantiques, et la courbe classique P-384. Les clés changent au fil de la conversation : une clé volée plus tard n’ouvre pas les messages passés. Le protocole est publié en entier. Il a été relu par son auteur, pas par un auditeur indépendant.</p>
+<h2>Quand hush ne convient pas</h2>
+<ul>
+<li>Les deux personnes doivent avoir l’application ouverte. Il n’y a pas de notification, et un message n’arrive pas sur une page fermée.</li>
+<li>Quelqu’un qui intercepte le lien et l’ouvre en premier prend la place de votre correspondant. Comparer les emojis le révèle.</li>
+<li>L’autre personne peut toujours faire une capture ou une photo de l’écran.</li>
+<li>Il ne protège pas un téléphone ou un ordinateur déjà infecté.</li>
+<li>Il n’y a pas d’appels audio ni vidéo.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Faut-il installer quelque chose ?</h3>
+<p>Non. Le lien s’ouvre dans un navigateur, sur téléphone ou sur ordinateur. Vous pouvez installer hush depuis le navigateur si vous l’utilisez souvent, et il existe une version en ligne de commande.</p>
+<h3>Le lien contient-il la clé ?</h3>
+<p>Oui, après le signe #. Les navigateurs n’envoient pas cette partie aux sites. Qui possède un lien encore inutilisé peut l’ouvrir : envoyez-le par un canal de confiance.</p>
+<h3>Peut-on retrouver une conversation ?</h3>
+<p>Non, sauf si vous avez enregistré le contact dans un coffre et activé l’historique. Autrement, elle disparaît quand vous la terminez.</p>
+<h3>Est-ce que ça marche sans Internet ?</h3>
+<p>Deux appareils sur le même Wi-Fi ou le même partage de connexion peuvent se relier en se montrant des codes QR.</p>
+<h3>Combien ça coûte ?</h3>
+<p>Rien. hush est un logiciel libre, sous licence MIT.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/hush">Code source sur GitHub</a>. Fait par <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Autres apps : <a href="https://veil.maxgfr.fr/">Veil</a>, <a href="https://sealbin.maxgfr.fr/">sealbin</a>, <a href="https://agora.maxgfr.fr/">agora</a>.</p>
+</footer>
+</body>
+</html>

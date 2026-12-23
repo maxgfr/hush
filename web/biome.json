@@ -6,7 +6,14 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!dist", "!test-results", "!playwright-report", "!public/move.html"]
+    "includes": [
+      "**",
+      "!dist",
+      "!test-results",
+      "!playwright-report",
+      "!public/move.html",
+      "!public/about"
+    ]
   },
   "formatter": {
     "enabled": true,

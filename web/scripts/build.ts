@@ -36,7 +36,6 @@ const HEAD_INJECT = [
   `<meta name="color-scheme" content="light dark" />`,
   `<meta name="theme-color" content="#f5f4fa" media="(prefers-color-scheme: light)" />`,
   `<meta name="theme-color" content="#141320" media="(prefers-color-scheme: dark)" />`,
-  `<meta name="description" content="Post-quantum, end-to-end encrypted messaging in your browser. Send a link, talk, and when you end it, nothing is left. No account, no server." />`,
   `<meta name="apple-mobile-web-app-capable" content="yes" />`,
   `<meta name="mobile-web-app-capable" content="yes" />`,
   `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
@@ -89,8 +88,18 @@ function assertOk(result: Awaited<ReturnType<typeof Bun.build>>, what: string): 
   }
 }
 
+/** The page's own address, the only external URL allowed in it. */
+const CANONICAL = `<link rel="canonical" href="https://hush.maxgfr.fr/" />`;
+
+/** Pages and files outside the app (moving old data, what search engines read): never cached. */
+const APART = /^(?:move\.html|robots\.txt|sitemap\.xml|og\.png|about\/.+)$/;
+
 /** Throws if the HTML has an inline script, inline handler or external URL. */
-export function auditHtml(html: string): void {
+export function auditHtml(source: string): void {
+  // Structured data is never executed, and the canonical address is never fetched.
+  const html = source
+    .replace(/<script type="application\/ld\+json">[^<]*<\/script>/, "")
+    .replace(CANONICAL, "");
   for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
     const attrs = m[1] ?? "";
     const body = (m[2] ?? "").trim();
@@ -150,8 +159,8 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   await writeFile(htmlPath, html);
 
   // 5. Service worker, versioned by the content hash of everything it caches.
-  // move.html is not part of the app: the worker leaves it to the network.
-  const files = (await listFiles(outdir)).filter((f) => f !== "sw.js" && f !== "move.html");
+  // What is not part of the app is left to the network.
+  const files = (await listFiles(outdir)).filter((f) => f !== "sw.js" && !APART.test(f));
   const hash = createHash("sha256");
   for (const f of files) {
     hash.update(f);

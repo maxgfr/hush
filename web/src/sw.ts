@@ -66,6 +66,9 @@ const typeOf = (url: string): string => {
   if (url.endsWith("/")) return "text/html; charset=utf-8";
   return TYPES[new URL(url).pathname.split(".").pop() ?? ""] ?? "application/octet-stream";
 };
+/** Pages and files outside the app: moving the data of the former address, what search engines read. */
+const APART = /^(?:move\.html|robots\.txt|sitemap\.xml|og\.png|about(?:\/.*)?)$/;
+const BASE = new URL("./", sw.location.href).pathname;
 /** What an older version left behind. */
 const stale = (key: string) => key.startsWith("hush-") && key !== CACHE;
 
@@ -177,8 +180,8 @@ sw.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== sw.location.origin) return;
-  // The page that copies the data of the former address is not the app: the browser fetches it.
-  if (url.pathname.endsWith("/move.html")) return;
+  // What is not the app comes from the network: the browser fetches it.
+  if (url.pathname.startsWith(BASE) && APART.test(url.pathname.slice(BASE.length))) return;
   const drop = /\/__drop\/([0-9a-f]{32})$/.exec(url.pathname);
   if (drop?.[1] && url.href.startsWith(sw.registration.scope)) {
     e.respondWith(streamed(drop[1]));
