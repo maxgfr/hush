@@ -6,6 +6,7 @@ import { Conversation } from "../../app/conversation";
 import type { PeerConn } from "../../app/peer";
 import { contactsManager, go, manualOpen, view } from "../../app/state";
 import { vaultState } from "../../app/store";
+import { toHex } from "../../lib/bytes";
 import { entriesFromDrop } from "../../drop/entries";
 import { FileCard } from "../components/FileCard";
 import { Icon } from "../components/Icons";
@@ -81,7 +82,9 @@ function Message(props: { chat: Chat; item: ChatItem }): JSX.Element {
         {item.file ? (
           <FileCard chat={props.chat} file={item.file} />
         ) : (
-          <p class="text">{item.text}</p>
+          <p class="text" dir="auto">
+            {item.text}
+          </p>
         )}
         <span class="when">
           {item.expiresAt && <Icon name="timer" size={12} />}
@@ -165,6 +168,7 @@ function Composer(props: { chat: Chat }): JSX.Element {
       </button>
       <textarea
         rows={1}
+        dir="auto"
         value={text}
         onPaste={(e) => {
           const files = Array.from(e.clipboardData?.files ?? []);
@@ -198,7 +202,12 @@ function Composer(props: { chat: Chat }): JSX.Element {
 export function ChatScreen(props: { chat: Chat }): JSX.Element {
   const { chat } = props;
   const list = useRef<HTMLOListElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  /** The end of the conversation is in view: new messages keep it there. */
+  const atEnd = useRef(true);
   const [menu, setMenu] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menuBox = useRef<HTMLDivElement>(null);
   const [inviting, setInviting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -207,10 +216,43 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
   const conv = chat instanceof Conversation ? chat : null;
   const contact = chat instanceof ContactChat ? chat.contact : null;
 
+  const last = items.at(-1);
+  const unread = chat.unread.value;
+
   useEffect(() => {
-    chat.unread.value = 0;
-    list.current?.lastElementChild?.scrollIntoView({ block: "end" });
-  }, [items.length]);
+    // Someone reading further up is not pulled down, except by a message of their own.
+    if (atEnd.current || last?.from === null)
+      list.current?.lastElementChild?.scrollIntoView({ block: "end" });
+  }, [last?.id]);
+
+  useEffect(() => {
+    const seen = () => {
+      if (!document.hidden) chat.unread.value = 0;
+    };
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [unread]);
+
+  // Messages waiting in a background tab show in its title (their number only).
+  useEffect(() => {
+    document.title = unread > 0 && document.hidden ? `(${unread}) hush` : "hush";
+    return () => {
+      document.title = "hush";
+    };
+  }, [unread]);
+
+  useEffect(() => {
+    if (!menu) return;
+    menuBox.current?.querySelector("button")?.focus();
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setMenu(false);
+      menuButton.current?.focus();
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [menu]);
 
   const title = chat.group
     ? t("members", { n: peers.length + 1 })
@@ -299,7 +341,9 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
             <button
               type="button"
               class="btn btn-ghost btn-icon"
+              ref={menuButton}
               aria-label="Menu"
+              aria-haspopup="menu"
               aria-expanded={menu}
               onClick={() => setMenu(!menu)}
             >
@@ -315,7 +359,11 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
       </header>
 
       {menu && (
-        <div class="menu card" role="menu">
+        <div
+          class="menu card"
+          role="menu"
+          ref={menuBox}
+        >
           {conv?.group && (
             <>
               <button
@@ -350,7 +398,7 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
                 type="button"
                 role="menuitem"
                 class="menu-item"
-                key={p.name.value}
+                key={toHex(p.tag)}
                 onClick={() => void save(p)}
               >
                 <Icon name="user" />
@@ -375,7 +423,14 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
         </div>
       )}
 
-      <div class="chat-body">
+      <div
+        class="chat-body"
+        ref={body}
+        onScroll={() => {
+          const b = body.current;
+          if (b) atEnd.current = b.scrollHeight - b.scrollTop - b.clientHeight < 80;
+        }}
+      >
         {!open && <Waiting chat={chat} />}
         {conv?.group && inviting && open && (
           <ShareLink
@@ -391,7 +446,7 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
         )}
         {chat.locked.value && <p class="notice">{t("locked")}</p>}
         {peers.map((p) => (
-          <Verify key={p.name.value} chat={chat} peer={p} />
+          <Verify key={toHex(p.tag)} chat={chat} peer={p} />
         ))}
         <ContactOffers chat={chat} />
         {note && (

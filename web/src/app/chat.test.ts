@@ -4,7 +4,7 @@ import { Lane, loadCore } from "../core/wasm";
 import type { Rendezvous } from "../net/rendezvous";
 import { Chat, type ChatHooks, MAX_ITEMS } from "./chat";
 import type { PeerConn } from "./peer";
-import { CHUNK_SIZE, newId } from "./protocol";
+import { CHUNK_SIZE, decodeChat, newId } from "./protocol";
 
 // File hashes run in the WebAssembly core, whichever test file loads first.
 beforeAll(async () => {
@@ -104,6 +104,32 @@ describe("message ids chosen by peers", () => {
       [theirs, false],
       [mine, true],
     ]);
+  });
+});
+
+describe("long texts", () => {
+  test("a text longer than a message goes as several, whole and in order", async () => {
+    const chat = newChat();
+    const bob = fakePeer("bob");
+    chat.peers.value = [bob.peer];
+    const words = Array.from({ length: 6000 }, (_, i) => `word${i}`).join(" ");
+    await chat.sendText(words);
+    const sent = bob.sent.map((s) => decodeChat(s.data));
+    expect(sent.length).toBeGreaterThan(1);
+    const texts = sent.map((m) => (m?.t === "msg" ? m.text : ""));
+    expect(texts.join(" ")).toBe(words);
+    expect(chat.items.value.map((i) => i.text)).toEqual(texts);
+  });
+
+  test("an emoji is never cut in two", async () => {
+    const chat = newChat();
+    const bob = fakePeer("bob");
+    chat.peers.value = [bob.peer];
+    const text = `a${"🦊".repeat(9000)}`;
+    await chat.sendText(text);
+    const texts = bob.sent.map((s) => decodeChat(s.data)).map((m) => (m?.t === "msg" ? m.text : ""));
+    expect(texts.join("")).toBe(text);
+    expect(texts.every((x) => x.isWellFormed())).toBe(true);
   });
 });
 

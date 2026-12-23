@@ -3,6 +3,7 @@ import type { JSX } from "preact";
 import type { Chat } from "../../app/chat";
 import type { PeerConn } from "../../app/peer";
 import { sasEmojis } from "../../core/wasm";
+import { toHex } from "../../lib/bytes";
 import { sasName, t } from "../i18n";
 import { Icon } from "./Icons";
 
@@ -12,11 +13,12 @@ export function Verify(props: { chat: Chat; peer: PeerConn }): JSX.Element | nul
   const name = peer.name.value || t("them");
   if (peer.verifiedByMe.value && peer.verifiedByPeer.value) return null;
   const emojis = sasEmojis(peer.sas);
+  const id = `verify-${toHex(peer.tag)}`;
   return (
-    <section class="verify card" aria-labelledby={`verify-${peer.name.value}`}>
+    <section class="verify card" aria-labelledby={id}>
       <div class="icon-title">
         <Icon name="shield" />
-        <h2 id={`verify-${peer.name.value}`}>
+        <h2 id={id}>
           {t("verifyTitle")}
           {props.chat.group ? ` · ${name}` : ""}
         </h2>

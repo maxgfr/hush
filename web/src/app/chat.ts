@@ -31,8 +31,8 @@ import {
   decodeChunk,
   decodeCtrl,
   encodeJson,
-  MAX_TEXT,
   newId,
+  splitText,
 } from "./protocol";
 import { blossomServers } from "./settings";
 
@@ -534,9 +534,13 @@ export abstract class Chat {
   // ----------------------------------------------------------------------------------------
   // Outgoing
 
+  /** Sends a text; one longer than a message can be goes as several. */
   async sendText(text: string): Promise<void> {
-    const body = text.trim().slice(0, MAX_TEXT);
-    if (!body || this.finished) return;
+    await Promise.all(splitText(text.trim()).map((body) => this.sendPart(body)));
+  }
+
+  private async sendPart(body: string): Promise<void> {
+    if (this.finished) return;
     const id = newId();
     const ts = Date.now();
     const ttl = this.ttl.value;

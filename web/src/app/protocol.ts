@@ -50,6 +50,24 @@ export type ChatMessage =
   | { t: "file-drop"; id: string; hdr: string; srv: string[]; k: string };
 
 export const MAX_TEXT = 16_000;
+
+/** A long text as messages of at most `max` characters, cut at a line or a space when there is one. */
+export function splitText(text: string, max = MAX_TEXT): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    let at = Math.max(rest.lastIndexOf("\n", max), rest.lastIndexOf(" ", max));
+    if (at < max / 2) {
+      at = max;
+      // Never through the middle of an emoji (a surrogate pair).
+      if (/[\ud800-\udbff]/.test(rest.charAt(at - 1))) at--;
+    }
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at).trimStart();
+  }
+  return rest ? [...parts, rest] : parts;
+}
+
 /** Longest signed bundle (9,181 bytes, the core's `bundle::MAX_BUNDLE`), in base64url. */
 const MAX_BUNDLE_B64 = 12_242;
 /** Longest contact card (13,912 bytes, the core's `bundle::MAX_CARD`), in base64url. */
