@@ -4,9 +4,10 @@ import { IN_MEMORY, openWriter } from "../drop/save";
 import { prepare, uploadHeader, uploadSegments } from "../drop/seal";
 import { toHex } from "../lib/bytes";
 import type { Conversation } from "./conversation";
-import { IncomingDrop } from "./drop";
+import { type DropTarget, IncomingDrop, OutgoingDrop } from "./drop";
 import { newFileItem } from "./files";
 import type { PeerConn } from "./peer";
+import type { Contact } from "./store";
 
 const HOST = "localhost:9";
 /** What the blob server holds, by address. */
@@ -128,6 +129,20 @@ describe("a one-time drop", () => {
     expect(blobs.size).toBe(0);
     drop.close();
   });
+});
+
+test("a drop only says it is one-time when its copy will be", () => {
+  const [bob, eve] = [{ name: "Bob" }, { name: "Eve" }] as [Contact, Contact];
+  const once = (target: DropTarget, p2pOnly = false) =>
+    new OutgoingDrop([], { ttlMin: 60, once: true, p2pOnly, target }).once;
+  expect(once({ kind: "link" })).toBe(true);
+  expect(once({ kind: "people", contacts: [bob], me: false })).toBe(true);
+  // The first to download it would leave nothing for the others.
+  expect(once({ kind: "people", contacts: [bob, eve], me: false })).toBe(false);
+  expect(once({ kind: "people", contacts: [bob], me: true })).toBe(false);
+  expect(once({ kind: "people", contacts: [], me: true })).toBe(false);
+  // No copy at all.
+  expect(once({ kind: "link" }, true)).toBe(false);
 });
 
 test("a drop that can be downloaded several times asks nothing", async () => {

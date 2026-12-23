@@ -1,7 +1,7 @@
 import { effect, signal } from "@preact/signals";
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { OutgoingDrop } from "../../app/drop";
+import { canBeOnce, type DropTarget, OutgoingDrop } from "../../app/drop";
 import { blossomServers } from "../../app/settings";
 import { go, view } from "../../app/state";
 import { contacts, vaultState } from "../../app/store";
@@ -139,6 +139,8 @@ function Compose(): JSX.Element {
     entries.length <= MAX_FILES &&
     total <= MAX_TOTAL &&
     (!people || (unlocked && (picked.length > 0 || me)));
+  const to: DropTarget = people ? { kind: "people", contacts: picked, me } : { kind: "link" };
+  const onceOk = canBeOnce(to, !people && p2pOnly);
   const send = (e: Event) => {
     e.preventDefault();
     if (!ready) return;
@@ -147,7 +149,7 @@ function Compose(): JSX.Element {
       once,
       p2pOnly: !people && p2pOnly,
       ...(pass && !people ? { passphrase: pass } : {}),
-      target: people ? { kind: "people", contacts: picked, me } : { kind: "link" },
+      target: to,
     });
     active.value = drop;
     draft.value = [];
@@ -278,8 +280,16 @@ function Compose(): JSX.Element {
         </label>
         {!(p2pOnly && !people) && (
           <label class="check">
-            <input type="checkbox" checked={once} onChange={() => setOnce(!once)} />
-            <span>{t("dropOnce")}</span>
+            <input
+              type="checkbox"
+              checked={once && onceOk}
+              disabled={!onceOk}
+              onChange={() => setOnce(!once)}
+            />
+            <span>
+              {t("dropOnce")}
+              {!onceOk && <small class="hint">{t("dropOnceHint")}</small>}
+            </span>
           </label>
         )}
         <p class="hint">
@@ -383,7 +393,7 @@ function Sending(props: { drop: OutgoingDrop }): JSX.Element {
           <p class="meta">
             <Icon name="timer" size={16} />
             {t("expiresIn", { t: duration(d.expiresMs - now) })} ·{" "}
-            {p2pOnly ? t("dropDirectOnly") : d.opts.once ? t("dropOnceShort") : t("dropManyShort")}
+            {p2pOnly ? t("dropDirectOnly") : d.once ? t("dropOnceShort") : t("dropManyShort")}
           </p>
           {d.opts.passphrase && <p class="callout">{t("sharePassphrase")}</p>}
           {d.sealedToPeople && <p class="hint">{t("sealedLinkHint")}</p>}

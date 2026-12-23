@@ -52,6 +52,34 @@ test("files dropped on the home screen are the ones kept, after a detour too", a
   await close(alice);
 });
 
+test("files for one's own devices cannot be promised to go after the first download", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice");
+  const { page } = alice;
+  await open(alice);
+  await page.getByRole("button", { name: "Contacts" }).click();
+  await page.getByTestId("vault-pass").fill("a long vault passphrase");
+  await page.getByTestId("vault-confirm").fill("a long vault passphrase");
+  await page.getByRole("button", { name: "Create the vault" }).click();
+  await expect(page.getByRole("button", { name: "Lock" })).toBeVisible();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByTestId("home-send-files").click();
+  await page
+    .getByTestId("drop-files")
+    .setInputFiles({ name: "mine.txt", mimeType: "text/plain", buffer: Buffer.from("mine") });
+  const once = page.getByLabel("Delete after the first download");
+  await once.check();
+  await page.getByText("Contacts", { exact: true }).click();
+  await page.getByLabel("Me (my devices)").check();
+  await expect(once).toBeDisabled();
+  await expect(once).not.toBeChecked();
+  await page.getByTestId("drop-send").click();
+  await expect(page.getByTestId("drop-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("can be downloaded several times")).toBeVisible();
+  await close(alice);
+});
+
 test("a folder dropped between two browsers goes peer to peer while both are there", async ({
   browser,
 }) => {

@@ -20,6 +20,7 @@ const fr = {
   dropNeedsContacts: "Pour sceller à quelqu'un, déverrouillez vos contacts.",
   dropNoContacts: "Aucun contact enregistré pour l'instant.",
   dropOnce: "Supprimer après le premier téléchargement",
+  dropOnceHint: "Seulement pour un lien ou un seul contact : les autres ne trouveraient plus rien.",
   dropP2pOnly: "Pair à pair uniquement, rien n'est stocké",
   dropP2pOnlyHint: "Le lien ne marche que tant que cette page reste ouverte.",
   dropAutoHint:
@@ -102,6 +103,7 @@ const en: Record<DropKey, string> = {
   dropNeedsContacts: "To seal to someone, unlock your contacts.",
   dropNoContacts: "No saved contacts yet.",
   dropOnce: "Delete after the first download",
+  dropOnceHint: "Only for a link or a single contact: the others would find nothing left.",
   dropP2pOnly: "Peer to peer only, nothing is stored",
   dropP2pOnlyHint: "The link works only while this page stays open.",
   dropAutoHint:

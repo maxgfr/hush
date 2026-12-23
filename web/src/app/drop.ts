@@ -54,6 +54,14 @@ export interface SendOptions {
   target: DropTarget;
 }
 
+/**
+ * Whether the copy can go after its first download: there is one, and a single recipient. With
+ * several (our devices included), the first would leave nothing for the others.
+ */
+export function canBeOnce(target: DropTarget, p2pOnly: boolean): boolean {
+  return target.kind === "link" ? !p2pOnly : target.contacts.length === 1 && !target.me;
+}
+
 /** The capability goes in the fragment, never the path or query sent to a server. */
 const shareUrl = (fragment: string) => {
   const url = new URL(location.href);
@@ -79,6 +87,8 @@ export class OutgoingDrop {
   readonly total: number;
   /** Only the people it is sealed to can open it (no link secret). */
   readonly sealedToPeople: boolean;
+  /** The copy is deleted after its first download: asked for, and possible. */
+  readonly once: boolean;
   private conv: Conversation | null = null;
   private prepared: Prepared | null = null;
   private locator: Locator | null = null;
@@ -94,6 +104,7 @@ export class OutgoingDrop {
     this.expiresMs = Date.now() + opts.ttlMin * 60_000;
     this.total = entries.reduce((n, e) => n + e.file.size, 0);
     this.sealedToPeople = opts.target.kind === "people";
+    this.once = opts.once && canBeOnce(opts.target, opts.p2pOnly);
   }
 
   async start(): Promise<void> {
@@ -123,7 +134,7 @@ export class OutgoingDrop {
         this.entries,
         { link: { fragment, ...(pass ? { passphrase: pass } : {}) } },
         this.expiresMs,
-        this.opts.once,
+        this.once,
         (d, t) => (this.progress.value = t ? d / t : 1),
       );
       if (this.abort.signal.aborted) {
@@ -188,12 +199,11 @@ export class OutgoingDrop {
       const b = parseBundle(me.bundle(myName(), Date.now()), Date.now());
       keys.push({ ek: b.spk, epoch: b.spkEpoch });
     }
-    const once = this.opts.once && keys.length === 1 && !target.me;
     this.prepared = await prepare(
       this.entries,
       { keys, signer: me },
       this.expiresMs,
-      once,
+      this.once,
       (d, t) => {
         this.progress.value = t ? d / t : 1;
       },
@@ -249,7 +259,7 @@ export class OutgoingDrop {
         if (this.peer.value === "delivered") return;
         this.peer.value = "delivered";
         // A one-time drop that arrived has no reason to stay on the servers.
-        if (this.opts.once) void this.deleteCopy();
+        if (this.once) void this.deleteCopy();
       }),
     );
   }
