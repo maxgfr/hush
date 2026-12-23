@@ -302,14 +302,46 @@ export async function ensureIdentity(name: string): Promise<Identity> {
   return identity.value ?? adoptIdentity(hush().Identity.generate(), name);
 }
 
+/** Saves a contact. Whether a known one's messages are kept stays as stored: see `setHistory`. */
 export async function saveContact(c: Contact): Promise<void> {
-  await transact([["index", "contacts"]], (r) => {
-    // The stored index, not this tab's list: another tab may have added contacts since.
+  const keys: Key[] = [
+    ["index", "contacts"],
+    ["contact", c.key],
+  ];
+  const saved = await transact(keys, (r) => {
+    // What is stored, not this tab's list: another tab may have changed it since.
     const index = r.read<string[]>("index", "contacts") ?? [];
+    let old: Contact | null = null;
+    try {
+      old = r.read<Contact>("contact", c.key);
+    } catch {
+      // damaged: replaced
+    }
+    const next = { ...c, history: old?.history ?? c.history };
     r.write("index", "contacts", [...index.filter((k) => k !== c.key), c.key]);
-    r.write("contact", c.key, c);
+    r.write("contact", c.key, next);
+    return next;
   });
-  contacts.value = [...contacts.value.filter((x) => x.key !== c.key), c];
+  contacts.value = [...contacts.value.filter((x) => x.key !== c.key), saved];
+}
+
+/**
+ * Keeps a contact's messages from now on, or stops and erases those kept: in one transaction, so
+ * that one arriving meanwhile, in this tab or another, does not bring the history back.
+ */
+export async function setHistory(key: string, on: boolean): Promise<void> {
+  await transact([["contact", key]], (r) => {
+    const c = r.read<Contact>("contact", key);
+    if (!c) throw new Error("no such contact");
+    r.write("contact", key, { ...c, history: on });
+    if (!on) r.remove("history", key);
+  });
+  showHistory(key, on);
+}
+
+function showHistory(key: string, on: boolean): void {
+  if (contacts.value.some((c) => c.key === key && c.history !== on))
+    contacts.value = contacts.value.map((c) => (c.key === key ? { ...c, history: on } : c));
 }
 
 export async function removeContact(key: string): Promise<void> {
@@ -331,12 +363,21 @@ export async function loadHistory(key: string): Promise<HistoryEntry[]> {
   return current(await readRecord<HistoryEntry[]>("history", key));
 }
 
+/** Keeps a message, if the vault says this contact's are kept: another tab may have changed it. */
 export async function appendHistory(key: string, entry: HistoryEntry): Promise<void> {
-  await updateRecord<HistoryEntry[]>("history", key, (old) => {
-    const list = current(old);
+  const keys: Key[] = [
+    ["contact", key],
+    ["history", key],
+  ];
+  const on = await transact(keys, (r) => {
+    if (!r.read<Contact>("contact", key)?.history) return false;
+    const list = current(r.read<HistoryEntry[]>("history", key));
     // Ids are chosen by their sender: one already kept (a peer reusing ours) is not added again.
-    return list.some((e) => e.id === entry.id) ? list : [...list, entry].slice(-MAX_HISTORY);
+    if (!list.some((e) => e.id === entry.id))
+      r.write("history", key, [...list, entry].slice(-MAX_HISTORY));
+    return true;
   });
+  if (!on) showHistory(key, false);
 }
 
 /** Forgets a message of ours (`mine`) or of the contact's, never the other side's same id. */
@@ -344,10 +385,6 @@ export async function removeHistory(key: string, id: string, mine: boolean): Pro
   await updateRecord<HistoryEntry[]>("history", key, (old) =>
     current(old).filter((e) => !(e.id === id && e.mine === mine)),
   );
-}
-
-export async function clearHistory(key: string): Promise<void> {
-  await transact([["contact", key]], (r) => r.remove("history", key));
 }
 
 // ------------------------------------------------------------------------------------------
@@ -435,12 +472,11 @@ export async function importBackup(file: Uint8Array, passphrase: string): Promis
     } catch {
       continue;
     }
-    const history = c.history === true || mine?.history === true;
+    const history = c.history === true;
     await saveContact(
-      mine && older
-        ? { ...mine, history }
-        : { ...c, name: cleanName(String(c.name ?? "")), history },
+      mine && older ? mine : { ...c, name: cleanName(String(c.name ?? "")), history },
     );
+    if (history) await setHistory(c.key, true);
     const h = snap.history[c.key];
     if (Array.isArray(h))
       await updateRecord<HistoryEntry[]>("history", c.key, (old) => mergeHistory(old ?? [], h));

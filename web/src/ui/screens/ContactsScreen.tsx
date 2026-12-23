@@ -4,7 +4,6 @@ import { contactLabel } from "../../app/contacts";
 import { contactsManager, go, myName, showChat } from "../../app/state";
 import {
   type Contact,
-  clearHistory,
   contacts,
   eraseVault,
   type HistoryEntry,
@@ -12,7 +11,7 @@ import {
   loadHistory,
   lockVault,
   removeContact,
-  saveContact,
+  setHistory,
   vaultState,
 } from "../../app/store";
 import { BackupPanel } from "../components/BackupPanel";
@@ -95,10 +94,10 @@ function ContactRow(props: { c: Contact }): JSX.Element {
               checked={c.history}
               onChange={(e) => {
                 const box = e.target as HTMLInputElement;
-                if (box.checked) return keep(saveContact({ ...c, history: true }));
+                if (box.checked) return keep(setHistory(c.key, true));
                 // Off also erases what was kept, as in the phone apps and the CLI.
                 if (confirm(t("historyOffConfirm", { name: contactLabel(c) })))
-                  keep(saveContact({ ...c, history: false }).then(() => clearHistory(c.key)));
+                  keep(setHistory(c.key, false));
                 else box.checked = true;
               }}
             />

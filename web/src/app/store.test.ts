@@ -18,6 +18,7 @@ import {
   lockVault,
   removeContact,
   saveContact,
+  setHistory,
   unlockVault,
   vaultState,
 } from "./store";
@@ -81,9 +82,11 @@ describe("the vault keeps what was saved", () => {
 
   test("messages arriving together are all kept", async () => {
     await createVault(PASS);
+    const bob = person("Bob");
+    await saveContact(bob);
     const ids = Array.from({ length: 8 }, (_, i) => `message-${i}`);
-    await Promise.all(ids.map((id, i) => appendHistory("bob", entry(id, i))));
-    expect((await loadHistory("bob")).map((e) => e.id).sort()).toEqual(ids);
+    await Promise.all(ids.map((id, i) => appendHistory(bob.key, entry(id, i))));
+    expect((await loadHistory(bob.key)).map((e) => e.id).sort()).toEqual(ids);
   }, 30_000);
 
   test("a contact added in another tab survives a change made here", async () => {
@@ -165,6 +168,49 @@ describe("one identifier per vault, whatever the tab", () => {
     lockVault();
     await unlockVault(PASS);
     expect(identity.peek()?.id).toBe(first);
+  }, 30_000);
+});
+
+describe("a history turned off stays off", () => {
+  test("a tab that still shows it on keeps nothing more, and turns it off", async () => {
+    await createVault(PASS);
+    const bob = person("Bob");
+    await saveContact(bob);
+    await appendHistory(bob.key, entry("before"));
+    const seen = contacts.value; // what another tab shows
+    await setHistory(bob.key, false);
+    expect(await loadHistory(bob.key)).toEqual([]);
+
+    contacts.value = seen;
+    await appendHistory(bob.key, entry("after"));
+    expect(await loadHistory(bob.key)).toEqual([]);
+    expect(contacts.value.map((c) => c.history)).toEqual([false]);
+  }, 30_000);
+
+  test("a new bundle or name saved from that tab does not turn it on again", async () => {
+    await createVault(PASS);
+    const bob = person("Bob");
+    await saveContact(bob);
+    const seen = contacts.value;
+    await setHistory(bob.key, false);
+    contacts.value = seen;
+    await saveContact({ ...bob, name: "Bobby" });
+    expect(contacts.value).toEqual([{ ...bob, name: "Bobby", history: false }]);
+    lockVault();
+    await unlockVault(PASS);
+    expect(contacts.value).toEqual([{ ...bob, name: "Bobby", history: false }]);
+  }, 30_000);
+
+  test("nothing is written for a contact another tab removed", async () => {
+    await createVault(PASS);
+    const bob = person("Bob");
+    await saveContact(bob);
+    const seen = contacts.value;
+    await removeContact(bob.key);
+    contacts.value = seen;
+    const before = stored().size;
+    await appendHistory(bob.key, entry("late"));
+    expect(stored().size).toBe(before);
   }, 30_000);
 });
 
