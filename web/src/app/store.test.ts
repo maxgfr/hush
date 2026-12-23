@@ -242,6 +242,36 @@ describe("backups", () => {
     expect((await loadHistory(old.key)).map((e) => e.id)).toEqual(["first"]);
   }, 60_000);
 
+  test("a backup holds what another tab added, and not what it removed", async () => {
+    await createVault(PASS);
+    const [bob, eve] = [person("Bob"), person("Eve")];
+    await saveContact(bob);
+    const before = contacts.value;
+    await saveContact(eve);
+    await appendHistory(eve.key, entry("hello"));
+    await removeContact(bob.key);
+    contacts.value = before; // this tab was opened before those changes
+    const file = new Uint8Array(await (await exportBackup("backup")).arrayBuffer());
+
+    await eraseVault();
+    await createVault(PASS);
+    await importBackup(file, "backup");
+    expect(contacts.value.map((c) => c.name)).toEqual(["Eve"]);
+    expect((await loadHistory(eve.key)).map((e) => e.id)).toEqual(["hello"]);
+  }, 60_000);
+
+  test("an old backup undoes nothing that another tab saved", async () => {
+    const who = hush().Identity.generate();
+    await createVault(PASS);
+    await saveContact(contactOf(who, "Bob", Date.now() - 3 * 86_400_000));
+    const file = new Uint8Array(await (await exportBackup("backup")).arrayBuffer());
+    const met = contactOf(who, "Bobby");
+    await saveContact(met);
+    contacts.value = []; // this tab was opened before any of it
+    await importBackup(file, "backup");
+    expect(contacts.value).toEqual([met]);
+  }, 60_000);
+
   test("another identifier in the backup is reported, and ours kept", async () => {
     await createVault(PASS);
     const theirs = hush().Identity.generate();

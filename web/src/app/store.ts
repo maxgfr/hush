@@ -195,6 +195,12 @@ export async function initStore(): Promise<void> {
 async function loadAll(): Promise<void> {
   const me = await readRecord<StoredIdentity>("identity", "me");
   identity.value = me ? hush().Identity.fromSeed(fromB64u(me.seed)) : null;
+  contacts.value = await storedContacts();
+  void navigator.storage?.persist?.().catch(() => false);
+}
+
+/** The vault's contacts: this tab's list may miss what another tab changed. */
+async function storedContacts(): Promise<Contact[]> {
   const keys = (await readRecord<string[]>("index", "contacts")) ?? [];
   const list: Contact[] = [];
   for (const k of keys) {
@@ -202,8 +208,7 @@ async function loadAll(): Promise<void> {
     const c = await readRecord<Contact>("contact", k).catch(() => null);
     if (c) list.push(c);
   }
-  contacts.value = list;
-  void navigator.storage?.persist?.().catch(() => false);
+  return list;
 }
 
 /** Throws `VaultExists` rather than replace a vault made meanwhile (or not seen at startup). */
@@ -350,12 +355,13 @@ export async function clearHistory(key: string): Promise<void> {
 
 export async function snapshot(): Promise<Snapshot> {
   const me = await readRecord<StoredIdentity>("identity", "me");
+  const list = await storedContacts();
   const history: Record<string, HistoryEntry[]> = {};
-  for (const c of contacts.value) {
+  for (const c of list) {
     const h = await loadHistory(c.key);
     if (h.length) history[c.key] = h;
   }
-  return { v: 1, identity: me, contacts: contacts.value, history };
+  return { v: 1, identity: me, contacts: list, history };
 }
 
 export async function exportBackup(passphrase: string): Promise<Blob> {
@@ -415,6 +421,7 @@ export async function importBackup(file: Uint8Array, passphrase: string): Promis
     const { id } = theirs;
     otherIdentity = (await adoptIdentity(theirs, snap.identity.name)).id !== id;
   }
+  contacts.value = await storedContacts();
   let n = 0;
   for (const c of snap.contacts) {
     const mine = contacts.value.find((x) => x.key === c?.key);
