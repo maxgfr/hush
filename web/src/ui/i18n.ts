@@ -58,6 +58,7 @@ const fr = {
   partsScanned: "{have} parties sur {n} lues, montrez la suivante.",
   pasteLink: "Collez le lien reçu",
   scanQr: "Scanner un QR code",
+  noCamera: "Caméra indisponible. Collez plutôt le lien ou le code.",
   join: "Rejoindre",
   invalidLink: "Ce lien n'est pas valide.",
   resumeUnavailable: "La conversation ne peut plus être reprise. Demandez un nouveau lien.",
@@ -129,6 +130,11 @@ const fr = {
   vaultMismatch: "Les mots de passe ne correspondent pas.",
   vaultTooShort: "Mot de passe trop court.",
   vaultWrong: "Mot de passe incorrect.",
+  vaultExists: "Un coffre existe déjà dans ce navigateur : déverrouillez-le.",
+  vaultVersion:
+    "Ce coffre vient d'une autre version de hush, que celle-ci ne sait pas ouvrir. Mettez l'application à jour si vous le pouvez.",
+  vaultDamaged:
+    "Le coffre est endommagé : aucun mot de passe ne l'ouvrira. Effacez-le, puis importez une sauvegarde.",
   vaultWorking: "Chiffrement…",
   vaultDelete: "Effacer le coffre",
   vaultDeleteConfirm:
@@ -140,6 +146,10 @@ const fr = {
   offlineContact: "hors ligne",
   removeContact: "Supprimer",
   removeContactConfirm: "Supprimer {name} de vos contacts ?",
+  historyShow: "Lire les messages gardés",
+  historyEmpty: "Aucun message gardé pour l'instant.",
+  historyOffConfirm:
+    "Ne plus garder les messages de {name} ? Ceux qui sont dans le coffre seront effacés.",
   history: "Historique",
   historyHint: "Garder les messages de ce contact dans le coffre (chiffrés).",
   addById: "Ajouter par identifiant",
@@ -171,7 +181,12 @@ const fr = {
   backupImport: "Importer une sauvegarde",
   backupPassword: "Mot de passe de la sauvegarde",
   backupDone: "Sauvegarde importée : {n} contacts.",
-  backupBad: "Mot de passe incorrect ou fichier modifié.",
+  backupBad: "Mot de passe incorrect. Si vous en êtes sûr, le fichier a été modifié.",
+  backupVersion:
+    "Cette sauvegarde vient d'une autre version de hush, que celle-ci ne sait pas lire. Mettez l'application à jour si vous le pouvez.",
+  backupDamaged: "Ce fichier est incomplet, ou n'est pas une sauvegarde hush.",
+  backupOtherId:
+    "Ce navigateur avait déjà un autre identifiant, qui est gardé : les contacts de la sauvegarde connaissent l'ancien.",
   // Settings
   network: "Réseau",
   relays: "Relais Nostr",
@@ -262,6 +277,7 @@ const en: Record<Key, string> = {
   partsScanned: "{have} of {n} parts read, show the next one.",
   pasteLink: "Paste the link you received",
   scanQr: "Scan a QR code",
+  noCamera: "Camera unavailable. Paste the link or code instead.",
   join: "Join",
   invalidLink: "This link is not valid.",
   resumeUnavailable: "This conversation can no longer be resumed. Ask for a new link.",
@@ -331,6 +347,11 @@ const en: Record<Key, string> = {
   vaultMismatch: "Passphrases do not match.",
   vaultTooShort: "Passphrase too short.",
   vaultWrong: "Wrong passphrase.",
+  vaultExists: "This browser already has a vault: unlock it.",
+  vaultVersion:
+    "This vault comes from another version of hush, which this one cannot open. Update the app if you can.",
+  vaultDamaged:
+    "The vault is damaged: no passphrase will open it. Erase it, then import a backup.",
   vaultWorking: "Encrypting…",
   vaultDelete: "Erase the vault",
   vaultDeleteConfirm: "Permanently erase the vault from this device? Make a backup first.",
@@ -340,6 +361,9 @@ const en: Record<Key, string> = {
   offlineContact: "offline",
   removeContact: "Remove",
   removeContactConfirm: "Remove {name} from your contacts?",
+  historyShow: "Read the kept messages",
+  historyEmpty: "No message kept yet.",
+  historyOffConfirm: "Stop keeping {name}'s messages? Those in the vault will be erased.",
   history: "History",
   historyHint: "Keep this contact's messages in the vault (encrypted).",
   addById: "Add by identifier",
@@ -369,7 +393,12 @@ const en: Record<Key, string> = {
   backupImport: "Import a backup",
   backupPassword: "Backup passphrase",
   backupDone: "Backup imported: {n} contacts.",
-  backupBad: "Wrong passphrase or modified file.",
+  backupBad: "Wrong passphrase. If you are sure of it, the file was modified.",
+  backupVersion:
+    "This backup comes from another version of hush, which this one cannot read. Update the app if you can.",
+  backupDamaged: "This file is incomplete, or is not a hush backup.",
+  backupOtherId:
+    "This browser already had another identifier, which was kept: the contacts in the backup know the other one.",
   network: "Network",
   relays: "Nostr relays",
   trackers: "WebTorrent trackers",

@@ -1,0 +1,209 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { FakeIndexedDB } from "../../test/fake-idb";
+import { type BundleInfo, hush, type Identity, loadCore, parseStoredBundle } from "../core/wasm";
+import { toB64u, toHex, utf8 } from "../lib/bytes";
+import {
+  appendHistory,
+  type Contact,
+  contacts,
+  createVault,
+  eraseVault,
+  exportBackup,
+  type HistoryEntry,
+  identity,
+  importBackup,
+  initStore,
+  loadHistory,
+  lockVault,
+  removeContact,
+  saveContact,
+  unlockVault,
+  vaultState,
+} from "./store";
+
+const PASS = "a long vault passphrase";
+const real = globalThis.indexedDB;
+let idb: FakeIndexedDB;
+
+beforeAll(async () => {
+  await loadCore();
+});
+beforeEach(async () => {
+  if (vaultState.value === "unlocked") lockVault();
+  idb = new FakeIndexedDB();
+  globalThis.indexedDB = idb as unknown as IDBFactory;
+  await initStore();
+});
+afterAll(() => {
+  if (vaultState.value === "unlocked") lockVault();
+  globalThis.indexedDB = real;
+});
+
+const stored = () => idb.databases.get("hush") as Map<string, Uint8Array>;
+const header = () => stored().get("vault-header") as Uint8Array;
+
+function contactOf(who: Identity, name: string, now = Date.now(), over: Partial<Contact> = {}) {
+  const b: BundleInfo = parseStoredBundle(who.bundle(name, now));
+  return {
+    id: b.id,
+    key: toHex(b.idHash),
+    name,
+    bundle: toB64u(b.bytes),
+    secret: toB64u(new Uint8Array(32).fill(1)),
+    added: 1,
+    history: true,
+    ...over,
+  } satisfies Contact;
+}
+const person = (name: string) => contactOf(hush().Identity.generate(), name);
+const entry = (id: string, ts = 1): HistoryEntry => ({ id, mine: false, ts, text: `text ${id}` });
+const failure = (p: Promise<unknown>) =>
+  p.then(
+    () => "no error",
+    (e: Error) => e.message,
+  );
+
+describe("the vault keeps what was saved", () => {
+  test("creating a vault never replaces one this tab had not seen", async () => {
+    await createVault(PASS);
+    await saveContact(person("Bob"));
+    const before = header();
+    // Another tab, opened before the vault existed, still offers to create one.
+    lockVault();
+    vaultState.value = "none";
+    expect(await failure(createVault("another passphrase"))).toBe("VaultExists");
+    expect(header()).toEqual(before);
+    expect(vaultState.value).toBe("locked");
+    await unlockVault(PASS);
+    expect(contacts.value.map((c) => c.name)).toEqual(["Bob"]);
+  }, 30_000);
+
+  test("messages arriving together are all kept", async () => {
+    await createVault(PASS);
+    const ids = Array.from({ length: 8 }, (_, i) => `message-${i}`);
+    await Promise.all(ids.map((id, i) => appendHistory("bob", entry(id, i))));
+    expect((await loadHistory("bob")).map((e) => e.id).sort()).toEqual(ids);
+  }, 30_000);
+
+  test("a contact added in another tab survives a change made here", async () => {
+    await createVault(PASS);
+    const [bob, eve, zoe] = [person("Bob"), person("Eve"), person("Zoe")];
+    await saveContact(bob);
+    await saveContact(eve);
+    contacts.value = []; // this tab was opened before those two were added
+    await saveContact(zoe);
+    await removeContact(eve.key);
+    lockVault();
+    await unlockVault(PASS);
+    expect(contacts.value.map((c) => c.name)).toEqual(["Bob", "Zoe"]);
+  }, 30_000);
+
+  test("one damaged contact does not hide the others", async () => {
+    await createVault(PASS);
+    const before = new Set(stored().keys());
+    await saveContact(person("Bob"));
+    const bob = [...stored().keys()].find((k) => !before.has(k)) as string;
+    await saveContact(person("Eve"));
+    stored().set(bob, new Uint8Array(100));
+    lockVault();
+    await unlockVault(PASS);
+    expect(vaultState.value).toBe("unlocked");
+    expect(contacts.value.map((c) => c.name)).toEqual(["Eve"]);
+  }, 30_000);
+
+  test("a full storage is an error, not a contact that disappears later", async () => {
+    await createVault(PASS);
+    idb.full = true;
+    expect(await failure(saveContact(person("Bob")))).toBe("full");
+    expect(contacts.value).toEqual([]);
+  }, 30_000);
+});
+
+describe("why a vault does not open", () => {
+  test("a wrong passphrase, another version and damage are told apart", async () => {
+    await createVault(PASS);
+    lockVault();
+    const good = header();
+    expect(await failure(unlockVault("wrong passphrase"))).toBe("Decrypt");
+    stored().set("vault-header", good.map((b, i) => (i === 6 ? 9 : b)));
+    expect(await failure(unlockVault(PASS))).toBe("version");
+    stored().set("vault-header", good.slice(0, 60));
+    expect(await failure(unlockVault(PASS))).toBe("damaged");
+    expect(vaultState.value).toBe("locked");
+  }, 30_000);
+});
+
+describe("backups", () => {
+  test("a wrong passphrase, another version, a cut and a foreign file are told apart", async () => {
+    await createVault(PASS);
+    await saveContact(person("Bob"));
+    const file = new Uint8Array(await (await exportBackup("backup")).arrayBuffer());
+    expect(await failure(importBackup(file, "wrong"))).toBe("Decrypt");
+    expect(await failure(importBackup(file.map((b, i) => (i === 6 ? 9 : b)), "backup"))).toBe(
+      "version",
+    );
+    expect(await failure(importBackup(file.slice(0, -100), "backup"))).toBe("damaged");
+    expect(await failure(importBackup(utf8("just a text file"), "backup"))).toBe("damaged");
+    const later = hush().backupExport("backup", utf8('{"v":2,"people":[]}'));
+    expect(await failure(importBackup(later, "backup"))).toBe("version");
+  }, 30_000);
+
+  test("backups of every size are recognised", async () => {
+    await createVault(PASS);
+    for (const size of [0, 251, 252, 253, 1000, 5000]) {
+      const file = hush().backupExport("backup", utf8(JSON.stringify("x".repeat(size))));
+      // Opened, then refused for what it holds: not for its length.
+      expect(await failure(importBackup(file.slice(0, -1), "wrong"))).toBe("damaged");
+      expect(await failure(importBackup(file, "wrong"))).toBe("Decrypt");
+    }
+  }, 60_000);
+
+  test("an old backup adds what is missing and undoes nothing", async () => {
+    const day = 86_400_000;
+    const who = hush().Identity.generate();
+    await createVault(PASS);
+    const old = contactOf(who, "Bob", Date.now() - 3 * day);
+    await saveContact(old);
+    await appendHistory(old.key, entry("first", 1));
+    const file = new Uint8Array(await (await exportBackup("backup")).arrayBuffer());
+
+    // Since then: met again (a newer secret), another message, and an identifier was made.
+    const met = contactOf(who, "Bobby", Date.now(), {
+      secret: toB64u(new Uint8Array(32).fill(2)),
+    });
+    await saveContact(met);
+    await appendHistory(old.key, entry("second", 2));
+    await importBackup(file, "backup");
+    expect(contacts.value).toEqual([met]);
+    expect((await loadHistory(old.key)).map((e) => e.id)).toEqual(["first", "second"]);
+
+    // On an empty vault, everything comes back.
+    await eraseVault();
+    await createVault(PASS);
+    await importBackup(file, "backup");
+    expect(contacts.value).toEqual([old]);
+    expect((await loadHistory(old.key)).map((e) => e.id)).toEqual(["first"]);
+  }, 60_000);
+
+  test("another identifier in the backup is reported, and ours kept", async () => {
+    await createVault(PASS);
+    const theirs = hush().Identity.generate();
+    const file = hush().backupExport(
+      "backup",
+      utf8(
+        JSON.stringify({
+          v: 1,
+          identity: { seed: toB64u(theirs.seed()), name: "" },
+          contacts: [],
+          history: {},
+        }),
+      ),
+    );
+    expect(await importBackup(file, "backup")).toEqual({ contacts: 0, otherIdentity: false });
+    expect(identity.value?.id).toBe(theirs.id);
+    identity.value = hush().Identity.generate();
+    const mine = identity.value.id;
+    expect(await importBackup(file, "backup")).toEqual({ contacts: 0, otherIdentity: true });
+    expect(identity.value.id).toBe(mine);
+  }, 30_000);
+});

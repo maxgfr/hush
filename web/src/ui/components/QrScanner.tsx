@@ -4,6 +4,7 @@
  */
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { t } from "../i18n";
 
 interface Detector {
   detect(source: CanvasImageSource): Promise<{ rawValue: string }[]>;
@@ -17,7 +18,7 @@ export function QrScanner(props: {
   onCancel: () => void;
 }): JSX.Element {
   const video = useRef<HTMLVideoElement>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -33,7 +34,7 @@ export function QrScanner(props: {
           audio: false,
         });
       } catch {
-        setError("Camera unavailable. Paste the link or code instead.");
+        setError(true);
         return;
       }
       if (stopped || !video.current) return;
@@ -69,22 +70,24 @@ export function QrScanner(props: {
     return () => {
       stopped = true;
       clearTimeout(timer);
-      for (const t of stream?.getTracks() ?? []) t.stop();
+      for (const track of stream?.getTracks() ?? []) track.stop();
     };
   }, []);
 
   return (
     <div class="scanner">
       {error ? (
-        <p class="muted">{error}</p>
+        <p class="hint" role="alert">
+          {t("noCamera")}
+        </p>
       ) : (
         <div class="scanner-frame">
-          <video ref={video} playsInline muted aria-label="Camera preview for QR scanning" />
+          <video ref={video} playsInline muted aria-label={t("scanQr")} />
           <div class="scanner-reticle" aria-hidden="true" />
         </div>
       )}
       <button type="button" class="btn btn-ghost" onClick={props.onCancel}>
-        Cancel
+        {t("cancel")}
       </button>
     </div>
   );

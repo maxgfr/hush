@@ -34,7 +34,9 @@ export function IdentityScreen(): JSX.Element {
           <button
             type="button"
             class="btn btn-primary btn-large"
-            onClick={() => void ensureIdentity(settings.value.name)}
+            onClick={() =>
+              void ensureIdentity(settings.value.name).catch(() => alert(t("storageFull")))
+            }
           >
             <Icon name="key" />
             {t("idCreate")}
@@ -54,10 +56,13 @@ export function IdentityScreen(): JSX.Element {
               type="button"
               class="btn"
               onClick={() =>
-                void navigator.clipboard.writeText(me.id).then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                })
+                void navigator.clipboard.writeText(me.id).then(
+                  () => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1500);
+                  },
+                  () => {}, // refused: the text stays selectable
+                )
               }
             >
               <Icon name={copied ? "check" : "copy"} />

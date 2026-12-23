@@ -127,6 +127,8 @@ export class Contacts {
   private readonly listening = new Map<string, { channel: Channel; off: () => void }>();
   private readonly handshaking = new Map<string, number>();
   private readonly savingFor = new WeakSet<PeerConn>();
+  /** Chats whose history could not be written. */
+  private readonly unkept = new WeakSet<Chat>();
   /** Peers whose card arrived before the emojis were compared. */
   private readonly heldCards = new WeakSet<PeerConn>();
   private lastLookupReply = 0;
@@ -164,7 +166,12 @@ export class Contacts {
         mine: item.from === null,
         ts: item.ts,
         text: item.text ?? "",
-      }).catch(() => {});
+      }).catch(() => {
+        // Said once per chat: the messages still arrive, they are only not kept.
+        if (this.unkept.has(chat)) return;
+        this.unkept.add(chat);
+        chat.announce(t("storageFull"));
+      });
     },
     onDelete: (chat, id, mine) => {
       const key = chat instanceof ContactChat ? chat.contact?.key : undefined;
@@ -189,10 +196,7 @@ export class Contacts {
       return "gone";
     }
     const theirs = this.received.get(peer);
-    if (theirs) {
-      await this.store(peer, theirs, chat);
-      return "saved";
-    }
+    if (theirs) return (await this.store(peer, theirs, chat)) ? "saved" : "gone";
     return "waiting";
   }
 
@@ -228,7 +232,7 @@ export class Contacts {
           ...current,
           bundle: toB64u(info.bytes),
           name: current.name || info.name,
-        });
+        }).catch(() => {});
       } else if (!c && this.me()) {
         void this.store(peer, info, chat);
       }
@@ -273,12 +277,13 @@ export class Contacts {
     this.offers.value = this.offers.value.filter((o) => o !== offer);
   }
 
-  private async store(peer: PeerConn, info: BundleInfo, chat?: Chat): Promise<void> {
+  /** False when the contact is not in the vault (the chat says so if it could not be written). */
+  private async store(peer: PeerConn, info: BundleInfo, chat?: Chat): Promise<boolean> {
     const secret = this.secrets.get(peer);
-    if (!this.me() || !secret || !peer.isVerified) return;
+    if (!this.me() || !secret || !peer.isVerified) return false;
     const key = hex(info.idHash);
     const existing = contacts.value.find((c) => c.key === key);
-    await saveContact({
+    const saved = await saveContact({
       id: info.id,
       key,
       name: info.name || peer.name.value || existing?.name || info.id.slice(0, 12),
@@ -286,13 +291,21 @@ export class Contacts {
       secret: toB64u(secret),
       added: existing?.added ?? Date.now(),
       history: existing?.history ?? false,
-    });
+    }).then(
+      () => true,
+      () => false,
+    );
+    if (!saved) {
+      chat?.announce(t("storageFull"));
+      return false;
+    }
     if (chat && !(chat instanceof ContactChat)) this.follow(key, peer);
     this.watch();
     if (!existing)
       chat?.announce(
         t("contactSaved", { name: info.name || peer.name.value || info.id.slice(0, 12) }),
       );
+    return true;
   }
 
   private follow(key: string, peer: PeerConn): void {

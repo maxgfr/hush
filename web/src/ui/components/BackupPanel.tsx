@@ -2,8 +2,15 @@ import type { JSX } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { contactsManager } from "../../app/state";
 import { exportBackup, importBackup } from "../../app/store";
-import { t } from "../i18n";
+import { type Key, t } from "../i18n";
 import { Icon } from "./Icons";
+
+const PROBLEMS: Record<string, Key> = {
+  Decrypt: "backupBad",
+  version: "backupVersion",
+  damaged: "backupDamaged",
+};
+const problem = (e: unknown) => t(PROBLEMS[e instanceof Error ? e.message : ""] ?? "storageFull");
 
 export function BackupPanel(): JSX.Element {
   const [pass, setPass] = useState("");
@@ -11,14 +18,17 @@ export function BackupPanel(): JSX.Element {
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
-  const run = (fn: () => Promise<void>) => {
+  const run = (fn: () => Promise<void>, failed: (e: unknown) => string) => {
     setBusy(true);
     setMsg(null);
     setTimeout(() => {
-      void fn().finally(() => setBusy(false));
+      void fn()
+        .catch((e) => setMsg({ ok: false, text: failed(e) }))
+        .finally(() => setBusy(false));
     }, 30);
   };
 
+  // Reading the vault is all that can fail here.
   const doExport = () =>
     run(async () => {
       const blob = await exportBackup(pass);
@@ -27,18 +37,15 @@ export function BackupPanel(): JSX.Element {
       a.download = `hush-backup-${new Date().toISOString().slice(0, 10)}.hush`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-    });
+    }, () => t("vaultDamaged"));
 
   const doImport = (file: File) =>
     run(async () => {
-      try {
-        const n = await importBackup(new Uint8Array(await file.arrayBuffer()), pass);
-        contactsManager().watch();
-        setMsg({ ok: true, text: t("backupDone", { n }) });
-      } catch {
-        setMsg({ ok: false, text: t("backupBad") });
-      }
-    });
+      const done = await importBackup(new Uint8Array(await file.arrayBuffer()), pass);
+      contactsManager().watch();
+      const text = t("backupDone", { n: done.contacts });
+      setMsg({ ok: true, text: done.otherIdentity ? `${text} ${t("backupOtherId")}` : text });
+    }, problem);
 
   return (
     <section class="card stack">
@@ -79,7 +86,11 @@ export function BackupPanel(): JSX.Element {
           {t("backupImport")}
         </button>
       </div>
-      {msg && <p class={msg.ok ? "ok" : "error"}>{msg.text}</p>}
+      {msg && (
+        <p class={msg.ok ? "ok" : "error"} role={msg.ok ? "status" : "alert"}>
+          {msg.text}
+        </p>
+      )}
     </section>
   );
 }

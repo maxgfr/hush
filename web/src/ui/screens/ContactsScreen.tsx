@@ -3,10 +3,13 @@ import { useState } from "preact/hooks";
 import { contactLabel } from "../../app/contacts";
 import { contactsManager, go, myName, showChat } from "../../app/state";
 import {
+  clearHistory,
   type Contact,
   contacts,
   eraseVault,
+  type HistoryEntry,
   identity,
+  loadHistory,
   lockVault,
   removeContact,
   saveContact,
@@ -17,12 +20,53 @@ import { Icon } from "../components/Icons";
 import { VaultGate } from "../components/VaultGate";
 import { t } from "../i18n";
 
+/** The messages kept for a contact, readable whether they are online or not. */
+function KeptMessages(props: { contact: Contact }): JSX.Element {
+  const [list, setList] = useState<HistoryEntry[] | null>(null);
+  if (!list) {
+    return (
+      <button
+        type="button"
+        class="btn btn-small"
+        onClick={() =>
+          void loadHistory(props.contact.key).then(setList, () => alert(t("vaultDamaged")))
+        }
+      >
+        {t("historyShow")}
+      </button>
+    );
+  }
+  if (list.length === 0) return <p class="hint">{t("historyEmpty")}</p>;
+  return (
+    <ol class="messages kept">
+      {list.map((e) => (
+        <li key={`${e.mine}-${e.id}`} class={e.mine ? "msg mine" : "msg"}>
+          <div class="bubble">
+            <p class="text" dir="auto">
+              {e.text}
+            </p>
+            <span class="when">
+              {new Date(e.ts).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+            </span>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function ContactRow(props: { c: Contact }): JSX.Element {
+  const [failed, setFailed] = useState(false);
   const book = contactsManager();
   const { c } = props;
   const chat = book.chats.value.get(c.key);
   const online = !!chat?.connected.value || book.online.value.has(c.key);
   const unread = chat?.unread.value ?? 0;
+  const keep = (work: Promise<unknown>) =>
+    void work.then(
+      () => setFailed(false),
+      () => setFailed(true),
+    );
   return (
     <li class="contact">
       <button
@@ -40,7 +84,7 @@ function ContactRow(props: { c: Contact }): JSX.Element {
         {unread > 0 && <span class="count">{unread}</span>}
       </button>
       <details class="contact-more">
-        <summary aria-label="…">
+        <summary aria-label={`${t("settings")} · ${contactLabel(c)}`}>
           <Icon name="settings" size={16} />
         </summary>
         <div class="stack">
@@ -49,28 +93,39 @@ function ContactRow(props: { c: Contact }): JSX.Element {
             <input
               type="checkbox"
               checked={c.history}
-              onChange={(e) =>
-                void saveContact({ ...c, history: (e.target as HTMLInputElement).checked })
-              }
+              onChange={(e) => {
+                const box = e.target as HTMLInputElement;
+                if (box.checked) return keep(saveContact({ ...c, history: true }));
+                // Off also erases what was kept, as in the phone apps and the CLI.
+                if (confirm(t("historyOffConfirm", { name: contactLabel(c) })))
+                  keep(saveContact({ ...c, history: false }).then(() => clearHistory(c.key)));
+                else box.checked = true;
+              }}
             />
             <span>
               {t("history")}
               <small class="hint">{t("historyHint")}</small>
             </span>
           </label>
+          {c.history && <KeptMessages contact={c} />}
           <button
             type="button"
             class="btn btn-small btn-danger-ghost"
             onClick={() => {
               if (confirm(t("removeContactConfirm", { name: contactLabel(c) }))) {
                 book.chats.value.get(c.key)?.end();
-                void removeContact(c.key).then(() => book.watch());
+                keep(removeContact(c.key).then(() => book.watch()));
               }
             }}
           >
             <Icon name="trash" size={16} />
             {t("removeContact")}
           </button>
+          {failed && (
+            <p class="error" role="alert">
+              {t("storageFull")}
+            </p>
+          )}
         </div>
       </details>
     </li>
@@ -103,6 +158,7 @@ function AddById(): JSX.Element {
         spellcheck={false}
         autocomplete="off"
         placeholder={t("idPlaceholder")}
+        aria-label={t("addById")}
         data-testid="add-id"
         onInput={(e) => setId((e.target as HTMLInputElement).value)}
       />
@@ -118,8 +174,11 @@ function AddById(): JSX.Element {
           {t("requestSent")}
         </p>
       )}
-      {state === "notfound" && <p class="error">{t("notFound")}</p>}
-      {state === "invalid" && <p class="error">{t("invalidId")}</p>}
+      {(state === "notfound" || state === "invalid") && (
+        <p class="error" role="alert">
+          {state === "invalid" ? t("invalidId") : t("notFound")}
+        </p>
+      )}
       <button
         type="submit"
         class="btn btn-primary"

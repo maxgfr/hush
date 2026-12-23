@@ -2,11 +2,19 @@
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
 import { contactsManager } from "../../app/state";
-import { createVault, unlockVault, vaultState } from "../../app/store";
-import { t } from "../i18n";
+import { createVault, eraseVault, unlockVault, vaultState } from "../../app/store";
+import { type Key, t } from "../i18n";
 import { Icon } from "./Icons";
 
 const MIN = 10;
+
+/** What to say for each way of not opening (or not creating) the vault. */
+const PROBLEMS: Record<string, Key> = {
+  Decrypt: "vaultWrong",
+  VaultExists: "vaultExists",
+  version: "vaultVersion",
+  damaged: "vaultDamaged",
+};
 
 export function VaultGate(): JSX.Element {
   const creating = vaultState.value === "none";
@@ -26,8 +34,8 @@ export function VaultGate(): JSX.Element {
       try {
         await (creating ? createVault(pass) : unlockVault(pass));
         contactsManager().watch();
-      } catch {
-        setError(creating ? t("vaultTooShort") : t("vaultWrong"));
+      } catch (e) {
+        setError(t(PROBLEMS[e instanceof Error ? e.message : ""] ?? "storageFull"));
       } finally {
         setBusy(false);
       }
@@ -64,7 +72,11 @@ export function VaultGate(): JSX.Element {
           />
         </label>
       )}
-      {error && <p class="error">{error}</p>}
+      {error && (
+        <p class="error" role="alert">
+          {error}
+        </p>
+      )}
       <button
         type="submit"
         class="btn btn-primary btn-large"
@@ -73,6 +85,22 @@ export function VaultGate(): JSX.Element {
       >
         {busy ? t("vaultWorking") : creating ? t("vaultCreate") : t("vaultUnlock")}
       </button>
+      {!creating && (
+        // A forgotten passphrase or a damaged vault: the only way to start again.
+        <button
+          type="button"
+          class="btn btn-danger-ghost btn-small"
+          disabled={busy}
+          onClick={() => {
+            if (!window.confirm(t("vaultDeleteConfirm"))) return;
+            setError(null);
+            void eraseVault();
+          }}
+        >
+          <Icon name="trash" size={16} />
+          {t("vaultDelete")}
+        </button>
+      )}
     </form>
   );
 }
