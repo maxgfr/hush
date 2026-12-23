@@ -129,7 +129,8 @@ describe("long texts", () => {
     await chat.sendText(text);
     const texts = bob.sent.map((s) => decodeChat(s.data)).map((m) => (m?.t === "msg" ? m.text : ""));
     expect(texts.join("")).toBe(text);
-    expect(texts.every((x) => x.isWellFormed())).toBe(true);
+    // Half of an emoji is a lone surrogate.
+    expect(texts.filter((x) => /\p{Surrogate}/u.test(x))).toEqual([]);
   });
 });
 

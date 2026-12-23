@@ -73,7 +73,7 @@ describe("the vault keeps what was saved", () => {
     vaultState.value = "none";
     expect(await failure(createVault("another passphrase"))).toBe("VaultExists");
     expect(header()).toEqual(before);
-    expect(vaultState.value).toBe("locked");
+    expect(vaultState.peek()).toBe("locked");
     await unlockVault(PASS);
     expect(contacts.value.map((c) => c.name)).toEqual(["Bob"]);
   }, 30_000);
