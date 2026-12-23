@@ -5,10 +5,10 @@
  * shows "Update available" and only then asks it to take over, so a call is
  * never interrupted by an update.
  *
- * Integrity: Cache Storage belongs to the whole origin, and every
- * `maxgfr.github.io/*` site shares it, so any of them could rewrite hush's
- * cached files. This worker's own script lives in its registration, out of
- * their reach, and it only serves a cached file whose SHA-256 matches the hash
+ * Integrity: Cache Storage belongs to the whole origin, so any other page of
+ * it (a copy of hush may share its origin with other sites) could rewrite
+ * hush's cached files. This worker's own script lives in its registration, out
+ * of their reach, and it only serves a cached file whose SHA-256 matches the hash
  * built into it. Anything else is never served: the cache is dropped and the
  * file comes from the network. Only the body is taken from the cache: status
  * and headers are set here, since another page could have stored a redirect
@@ -177,6 +177,8 @@ sw.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== sw.location.origin) return;
+  // The page that copies the data of the former address is not the app: the browser fetches it.
+  if (url.pathname.endsWith("/move.html")) return;
   const drop = /\/__drop\/([0-9a-f]{32})$/.exec(url.pathname);
   if (drop?.[1] && url.href.startsWith(sw.registration.scope)) {
     e.respondWith(streamed(drop[1]));

@@ -47,10 +47,10 @@ function run(args: string[]): Proc {
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
 test("hush new prints a link the web app opens", async () => {
-  const p = run(["new", "--base", "https://maxgfr.github.io/hush/"]);
+  const p = run(["new", "--base", "https://hush.maxgfr.fr/"]);
   expect(await p.exited).toBe(0);
   expect(p.out[0]).toMatch(
-    /^https:\/\/maxgfr\.github\.io\/hush\/#3\.s\.[A-Za-z0-9_-]{43}\.[0-9a-z]+$/,
+    /^https:\/\/hush\.maxgfr\.fr\/#3\.s\.[A-Za-z0-9_-]{43}\.[0-9a-z]+$/,
   );
 });
 

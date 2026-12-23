@@ -1,5 +1,5 @@
 //! `hush`: post-quantum, end-to-end encrypted chat and file transfer from the terminal, in the same
-//! conversations as the web app (https://maxgfr.github.io/hush/).
+//! conversations as the web app (https://hush.maxgfr.fr/).
 
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 mod sealed;
 
-const DEFAULT_BASE: &str = "https://maxgfr.github.io/hush/";
+const DEFAULT_BASE: &str = "https://hush.maxgfr.fr/";
 const DEFAULT_STUN: [&str; 2] = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
 
 #[derive(Parser)]

@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { BASE } from "./helpers";
 
-// Cache Storage is shared by every page of the origin (every maxgfr.github.io site): the service
-// worker must never serve a cached file another page rewrote.
+// Cache Storage is shared by every page of the origin: the service worker must never serve a cached
+// file another page rewrote.
 test("the service worker refuses a poisoned cache", async ({ browser }) => {
   const ctx = await browser.newContext({ locale: "en-US" });
   const page = await ctx.newPage();
@@ -33,6 +33,18 @@ test("the service worker refuses a poisoned cache", async ({ browser }) => {
   expect(
     await page.evaluate(async () => (await caches.keys()).some((k) => k.startsWith("hush-"))),
   ).toBe(false);
+  await ctx.close();
+});
+
+test("the service worker does not answer move.html with the app", async ({ browser }) => {
+  const ctx = await browser.newContext({ locale: "en-US" });
+  const page = await ctx.newPage();
+  await page.goto(`${BASE}/`);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  await page.goto(`${BASE}/move.html`);
+  await expect(page).toHaveTitle("Bring your data here");
   await ctx.close();
 });
 

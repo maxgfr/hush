@@ -73,7 +73,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- A hush link opened from elsewhere. -->
+            <!-- A hush link opened from elsewhere. Hosts and paths of one filter mix, so each address has its own. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="hush.maxgfr.fr"
+                    android:path="/"
+                    android:scheme="https" />
+            </intent-filter>
+            <!-- A link made at the site's first address. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

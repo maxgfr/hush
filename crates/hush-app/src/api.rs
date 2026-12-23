@@ -15,7 +15,7 @@ pub type ChatId = u64;
 pub struct Config {
     /// Our display name, sent to peers.
     pub name: String,
-    /// Base URL of printed links (`https://maxgfr.github.io/hush/`).
+    /// Base URL of printed links (`https://hush.maxgfr.fr/`).
     pub base: String,
     pub signal: SignalConfig,
     pub ice_servers: Vec<IceServer>,

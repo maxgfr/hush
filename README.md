@@ -2,7 +2,7 @@
 
 **Talk without leaving a trace.** Create a link, send it, talk. Everything is end-to-end encrypted with hybrid post-quantum cryptography ([pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`), there is no account and no server, and when you end the conversation every key is erased.
 
-**→ [maxgfr.github.io/hush](https://maxgfr.github.io/hush/)** · installable as an app (PWA) · CLI: `brew install maxgfr/tap/hush`
+**→ [hush.maxgfr.fr](https://hush.maxgfr.fr/)** · installable as an app (PWA) · CLI: `brew install maxgfr/tap/hush`
 
 ## How it works
 
@@ -56,12 +56,12 @@ That is much stronger than RSA, which a quantum computer breaks outright. It sti
 ```bash
 brew install maxgfr/tap/hush
 hush chat                                   # prints a link (and a QR code), then chat in the terminal
-hush chat 'https://maxgfr.github.io/hush/#3.s.…'
+hush chat 'https://hush.maxgfr.fr/#3.s.…'
 hush send report.pdf photos/                # prints a link: peer to peer now, a sealed copy for later
 hush send film.mkv --p2p-only               # nothing stored: the link works while this runs
 hush send contrat.pdf --to Alice --identity hush-backup.hush   # sealed to a contact, signed by you
-hush receive 'https://maxgfr.github.io/hush/#3.d.…' --out ~/Downloads
-hush drop rm 'https://maxgfr.github.io/hush/#3.d.…'           # delete the sealed copy
+hush receive 'https://hush.maxgfr.fr/#3.d.…' --out ~/Downloads
+hush drop rm 'https://hush.maxgfr.fr/#3.d.…'           # delete the sealed copy
 hush backup inspect hush-backup.hush        # read a backup made by the web app
 hush new --group --expires 1440             # just print a link
 ```

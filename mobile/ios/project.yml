@@ -52,8 +52,9 @@ targets:
     entitlements:
       path: Hush/Hush.entitlements
       properties:
-        # Opens https://maxgfr.github.io/hush/#… links (needs the site's apple-app-site-association).
-        com.apple.developer.associated-domains: [applinks:maxgfr.github.io]
+        # Opens https://hush.maxgfr.fr/#… links, and those made at the first address,
+        # https://maxgfr.github.io/hush/#… (each needs its site's apple-app-site-association).
+        com.apple.developer.associated-domains: [applinks:hush.maxgfr.fr, applinks:maxgfr.github.io]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.maxgfr.hush

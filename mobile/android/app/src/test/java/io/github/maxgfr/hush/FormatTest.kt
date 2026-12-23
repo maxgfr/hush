@@ -43,14 +43,18 @@ class FormatTest {
 
     @Test
     fun linksAreFoundInSharedText() {
-        val url = "https://maxgfr.github.io/hush/#3.s.AbC-d_e.k3x9"
-        assertEquals(url, LinkInput.extract("Join me: $url."))
-        assertEquals(url, LinkInput.extract("$url\nsee you"))
+        // The site's address, and its first one: links shared from there still open.
+        for (base in listOf("https://hush.maxgfr.fr/", "https://maxgfr.github.io/hush/")) {
+            val url = "$base#3.s.AbC-d_e.k3x9"
+            assertEquals(url, LinkInput.extract("Join me: $url."))
+            assertEquals(url, LinkInput.extract("$url\nsee you"))
+            assertTrue(LinkInput.isOurs(url))
+            assertFalse(LinkInput.isOurs(base))
+        }
         assertEquals("#3.s.AbC", LinkInput.extract("  #3.s.AbC "))
         assertNull(LinkInput.extract("   "))
-        assertTrue(LinkInput.isOurs(url))
-        assertFalse(LinkInput.isOurs("https://maxgfr.github.io/hush/"))
         assertFalse(LinkInput.isOurs("https://example.org/hush/#3.s"))
+        assertFalse(LinkInput.isOurs("https://hush.maxgfr.fr.example.org/#3.s"))
     }
 
     @Test

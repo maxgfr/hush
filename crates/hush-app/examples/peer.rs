@@ -26,7 +26,7 @@ async fn main() {
     let data = arg(&args, "--data").map(std::path::PathBuf::from);
     let cfg = Config {
         name: arg(&args, "--name").unwrap_or_else(|| "Robot".into()),
-        base: arg(&args, "--base").unwrap_or_else(|| "https://maxgfr.github.io/hush/".into()),
+        base: arg(&args, "--base").unwrap_or_else(|| "https://hush.maxgfr.fr/".into()),
         signal: SignalConfig {
             relays: arg(&args, "--relay").into_iter().collect(),
             trackers: vec![],

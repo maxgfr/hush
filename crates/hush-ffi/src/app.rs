@@ -37,7 +37,7 @@ pub struct IceServerConfig {
 pub struct AppConfig {
     /// Our display name.
     pub name: String,
-    /// Base of the links we create (`https://maxgfr.github.io/hush/`).
+    /// Base of the links we create (`https://hush.maxgfr.fr/`).
     pub base: String,
     pub relays: Vec<String>,
     pub trackers: Vec<String>,
@@ -1129,7 +1129,7 @@ mod tests {
         let app = HushApp::new(
             AppConfig {
                 name: "Phone".into(),
-                base: "https://maxgfr.github.io/hush/".into(),
+                base: "https://hush.maxgfr.fr/".into(),
                 relays: vec![],
                 trackers: vec![],
                 ice_servers: vec![],

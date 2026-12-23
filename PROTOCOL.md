@@ -23,7 +23,7 @@ There is a single cipher suite, pqbox's `pqbox-max`, and nothing is negotiated, 
 ## 1. Links
 
 ```
-https://maxgfr.github.io/hush/#3.<mode>.<b64u(L)>.<expiry>[.h<b64u(header)>.s<servers>][.p]
+https://hush.maxgfr.fr/#3.<mode>.<b64u(L)>.<expiry>[.h<b64u(header)>.s<servers>][.p]
 mode    s (one-to-one) | g (group) | d (drop: one-to-one, files only, see §9)
 L       32 random bytes
 expiry  minutes since the Unix epoch, base 36, no leading zero
@@ -31,9 +31,10 @@ expiry  minutes since the Unix epoch, base 36, no leading zero
         servers = 1 to 4 hosts (`name[:port]`, lowercase, not ending in `.p`) joined by `~`
 .p      the link needs a passphrase
 
-https://maxgfr.github.io/hush/#3.r.h<b64u(header)>.s<servers>      a drop sealed to identities: no secret
+https://hush.maxgfr.fr/#3.r.h<b64u(header)>.s<servers>      a drop sealed to identities: no secret
 ```
 
+Only what follows `#` is the link: the address in front of it is no input of any key, and a client reads the fragment whatever comes before it. Links made before the site had its own domain start with `https://maxgfr.github.io/hush/#` and stay valid.
 Hosts contain dots, so only the first four fields split on `.`; the rest is the optional locator, then `.p`. A host is reached over HTTPS, except `localhost` and `127.0.0.1` (plain HTTP, for tests).
 
 ```

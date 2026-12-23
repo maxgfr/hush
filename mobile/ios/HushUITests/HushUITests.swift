@@ -21,7 +21,7 @@ final class HushUITests: XCTestCase {
 
         let link = app.staticTexts["share-link"]
         XCTAssertTrue(link.waitForExistence(timeout: 20))
-        XCTAssertTrue(link.label.hasPrefix("https://maxgfr.github.io/hush/#"), link.label)
+        XCTAssertTrue(link.label.hasPrefix("https://hush.maxgfr.fr/#"), link.label)
         XCTAssertTrue(app.descendants(matching: .any)["qr-code"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["end"].exists)
     }

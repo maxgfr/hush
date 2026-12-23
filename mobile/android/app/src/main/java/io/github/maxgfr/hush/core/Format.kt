@@ -38,7 +38,8 @@ object Format {
 
 /** Finding a hush link in what other apps hand us. */
 object LinkInput {
-    private val URL = Regex("""https://maxgfr\.github\.io/hush/\S*#\S+""")
+    private val BASES = listOf(Settings.LINK_BASE, Settings.FIRST_LINK_BASE)
+    private val URL = Regex(BASES.joinToString("|", "(?:", ")") { Regex.escape(it) } + """\S*#\S+""")
 
     /**
      * The link inside shared text ("Join me: https://…#3.s…"), or the text itself when it holds
@@ -51,5 +52,5 @@ object LinkInput {
     }
 
     /** Whether a VIEW intent's URI is one of ours. */
-    fun isOurs(uri: String?): Boolean = uri != null && uri.startsWith(Settings.LINK_BASE) && '#' in uri
+    fun isOurs(uri: String?): Boolean = uri != null && BASES.any { uri.startsWith(it) } && '#' in uri
 }

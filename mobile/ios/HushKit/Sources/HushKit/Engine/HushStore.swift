@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// The web app's address: links we create start with it, and opening one opens the app.
-public let linkBase = "https://maxgfr.github.io/hush/"
+public let linkBase = "https://hush.maxgfr.fr/"
 
 /// Hands a drop's progress to the caller, from the engine's thread.
 final class DropProgressRelay: DropProgress, @unchecked Sendable {

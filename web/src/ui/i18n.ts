@@ -196,7 +196,7 @@ const fr = {
   stun: "Serveurs STUN",
   turn: "Serveur TURN (facultatif)",
   turnHint:
-    "Le mot de passe est chiffré dans ce navigateur, mais un autre site de maxgfr.github.io pourrait s'en servir : choisissez un accès propre à ce relais.",
+    "Le mot de passe est chiffré dans ce navigateur, mais toute page de ce site pourrait s'en servir : choisissez un accès propre à ce relais.",
   relayOnly: "Toujours passer par TURN (masque votre IP à votre correspondant)",
   networkHint:
     "Les relais et trackers ne voient qu'un sujet qui change chaque jour et du chiffré. Ils voient votre adresse IP, comme tout site web.",
@@ -408,7 +408,7 @@ const en: Record<Key, string> = {
   stun: "STUN servers",
   turn: "TURN server (optional)",
   turnHint:
-    "The password is encrypted in this browser, but another site of maxgfr.github.io could still use it: use a login made for this relay only.",
+    "The password is encrypted in this browser, but any page of this site could still use it: use a login made for this relay only.",
   relayOnly: "Always go through TURN (hides your IP from the other person)",
   networkHint:
     "Relays and trackers only see a topic that changes daily and ciphertext. They see your IP address, like any website.",

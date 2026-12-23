@@ -40,7 +40,10 @@ data class Settings(
     )
 
     companion object {
-        const val LINK_BASE = "https://maxgfr.github.io/hush/"
+        const val LINK_BASE = "https://hush.maxgfr.fr/"
+
+        /** The site's first address: links shared from there are still opened. */
+        const val FIRST_LINK_BASE = "https://maxgfr.github.io/hush/"
         val TTL_SECONDS = listOf(0L, 30L, 300L, 3_600L, 86_400L, 604_800L)
         val LINK_MINUTES = listOf(10L, 60L, 1_440L, 10_080L)
 

@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 pub fn config(name: &str, out: PathBuf, data: Option<PathBuf>, relays: Vec<String>) -> Config {
     Config {
         name: name.into(),
-        base: "https://maxgfr.github.io/hush/".into(),
+        base: "https://hush.maxgfr.fr/".into(),
         signal: SignalConfig {
             relays,
             trackers: vec![],

@@ -1,6 +1,6 @@
 /**
  * Production build: Bun.build on the HTML entrypoint, hashed assets, relative
- * paths (the site lives under /hush/), CSP + security metas injected into the
+ * paths (a copy may live under a folder), CSP + security metas injected into the
  * page, the Rust core as a hashed .wasm asset, and a generated service worker
  * that precaches every hashed asset.
  *
@@ -101,7 +101,7 @@ export function auditHtml(html: string): void {
   for (const m of html.matchAll(/\b(?:src|href)\s*=\s*"([^"]*)"/gi)) {
     const url = m[1] ?? "";
     if (/^(?:[a-z]+:)?\/\//i.test(url)) fail(`external URL in index.html: ${url}`);
-    if (url.startsWith("/")) fail(`absolute path in index.html (breaks the /hush/ base): ${url}`);
+    if (url.startsWith("/")) fail(`absolute path in index.html (breaks a base folder): ${url}`);
   }
 }
 
@@ -137,7 +137,7 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   });
   assertOk(app, "app build");
 
-  // 3. Static files (manifest, icons).
+  // 3. Static files (manifest, icons, move.html).
   await cp(join(ROOT, "public"), outdir, { recursive: true });
 
   // 4. Harden the page.
@@ -150,7 +150,8 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   await writeFile(htmlPath, html);
 
   // 5. Service worker, versioned by the content hash of everything it caches.
-  const files = (await listFiles(outdir)).filter((f) => f !== "sw.js");
+  // move.html is not part of the app: the worker leaves it to the network.
+  const files = (await listFiles(outdir)).filter((f) => f !== "sw.js" && f !== "move.html");
   const hash = createHash("sha256");
   for (const f of files) {
     hash.update(f);

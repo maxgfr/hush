@@ -92,7 +92,7 @@ class WifiConversationTest {
             app = HushApp(
                 AppConfig(
                     name = name,
-                    base = "https://maxgfr.github.io/hush/",
+                    base = "https://hush.maxgfr.fr/",
                     relays = emptyList(),
                     trackers = emptyList(),
                     iceServers = emptyList(),

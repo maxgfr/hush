@@ -81,15 +81,14 @@ Saved contacts were verified when they were saved, and reconnect with a mutually
 - **The code you run comes from GitHub Pages.** Whoever controls the GitHub account, the CI or a dependency could serve a modified app.
   - Mitigations: the service worker only updates when you accept, the site is built by public CI from this repository, and the CLI is an independent client of the same protocol.
   - For the highest stakes, use the CLI or a self-hosted copy.
-- **Shared origin.** Every `maxgfr.github.io/*` project shares one web origin, so a page there (one of these sites, if it were compromised) is not kept out the way another site would be.
+- **What the origin holds.** hush has its own domain, `hush.maxgfr.fr`, so the browser keeps the owner's other sites out. Its first address, `maxgfr.github.io/hush`, shares its origin with them, and data saved there stays there until you erase it. The protections against such a neighbour are kept, for that data and for copies hosted next to other sites.
   - **Protected:**
     - the vault is always encrypted by your passphrase, which never leaves memory;
     - the offline copy of the app is checked file by file against hashes built into the service worker, so a rewritten cache is never served;
     - only hush's own pages can switch it to a new version.
   - **Not protected:**
-    - such a page, if you visit it, can script a hush tab it opens;
+    - a page of the same origin, if you visit it, can script a hush tab it opens;
     - it can read and change hush's plain-text preferences (relays, TURN server, display name). None of them protects a message. A TURN server's password is kept encrypted under a key the browser will not export, but such a page can still have the browser decrypt it and use that relay. Give hush a login that is good for nothing else.
-  - A dedicated domain would remove both.
 - **Endpoints.** Malware, a malicious browser extension, or someone holding your unlocked phone sees what you see.
   - JavaScript strings and the browser's memory cannot be wiped reliably. "End" erases the session keys at once. Leaving the end screen reloads the page to drop the rest, except while the vault is unlocked (to keep contacts reachable): lock it, or close the tab.
 - **A link intercepted before it is opened.**

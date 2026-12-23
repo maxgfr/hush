@@ -3,7 +3,7 @@
  * creates one. IndexedDB holds the vault header (the data key wrapped by
  * Argon2id(passphrase)) and records sealed by the core, under opaque HMAC
  * keys. Without the passphrase it is noise, even to other pages of the same
- * origin (github.io serves several sites from one origin).
+ * origin (the site's first address shared its origin with other sites).
  *
  * Backups are the same data as one JSON snapshot, sealed by the core's backup
  * format; the CLI reads and writes the same files.

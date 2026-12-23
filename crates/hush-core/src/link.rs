@@ -196,7 +196,7 @@ impl Link {
         s
     }
 
-    /// The full URL under `base` (e.g. `https://maxgfr.github.io/hush/`).
+    /// The full URL under `base` (e.g. `https://hush.maxgfr.fr/`).
     #[must_use]
     pub fn url(&self, base: &str) -> String {
         let base = base.split('#').next().unwrap_or(base);
@@ -394,13 +394,18 @@ mod tests {
     fn format_and_parse() {
         let mut rng = crate::test_rng::rng();
         let link = Link::generate(Mode::Direct, 1_700_000_000_000, 60, false, &mut rng);
-        let url = link.url("https://maxgfr.github.io/hush/");
-        assert!(url.starts_with("https://maxgfr.github.io/hush/#3.s."));
+        let url = link.url("https://hush.maxgfr.fr/");
+        assert!(url.starts_with("https://hush.maxgfr.fr/#3.s."));
         let parsed = Link::parse(&url).unwrap();
         assert_eq!(parsed.fragment(), link.fragment());
         assert_eq!(parsed.expires_min, 1_700_000_000_000 / 60_000 + 60);
         assert!(!parsed.is_expired(1_700_000_000_000));
         assert!(parsed.is_expired(1_700_000_000_000 + 60 * 60_000));
+
+        // A link shared from the site's first address is the same link: same fragment, same keys.
+        let earlier = Link::parse(&link.url("https://maxgfr.github.io/hush/")).unwrap();
+        assert_eq!(earlier.fragment(), link.fragment());
+        assert_eq!(*earlier.keys(None).unwrap().psk, *parsed.keys(None).unwrap().psk);
 
         let g = Link::generate(Mode::Group, 0, 5, true, &mut rng);
         let p = Link::parse(&g.fragment()).unwrap();
@@ -422,11 +427,11 @@ mod tests {
             assert!(Link::parse(bad).is_err(), "{bad}");
         }
         assert_eq!(
-            Link::parse("https://maxgfr.github.io/hush/#1.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1").err(),
+            Link::parse("https://hush.maxgfr.fr/#1.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1").err(),
             Some(Error::Outdated)
         );
         assert_eq!(
-            Link::parse("https://maxgfr.github.io/hush/#2.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1").err(),
+            Link::parse("https://hush.maxgfr.fr/#2.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1").err(),
             Some(Error::Outdated)
         );
     }
@@ -446,7 +451,7 @@ mod tests {
         assert!(parsed.passphrase);
         assert_eq!(parsed.fragment(), f);
 
-        let sealed = locator.sealed_url("https://maxgfr.github.io/hush/");
+        let sealed = locator.sealed_url("https://hush.maxgfr.fr/");
         assert_eq!(Locator::parse_sealed(&sealed).unwrap(), locator);
         assert!(Link::parse(&sealed).is_err());
         assert!(Locator::parse_sealed(&f).is_err());

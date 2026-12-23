@@ -68,7 +68,7 @@ pub fn utc_day(now_ms: u64) -> u32 {
     hush_core::utc_day(now_ms)
 }
 
-/// A new link under `base` (e.g. `https://maxgfr.github.io/hush/`).
+/// A new link under `base` (e.g. `https://hush.maxgfr.fr/`).
 #[uniffi::export]
 pub fn link_new(group: bool, ttl_min: u64, passphrase: bool, now_ms: u64, base: String) -> String {
     let mode = if group { Mode::Group } else { Mode::Direct };
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn handshake_and_session_over_ble_sized_packets() {
         let now = 1_750_000_000_000;
-        let url = link_new(false, 60, false, now, "https://maxgfr.github.io/hush/".into());
+        let url = link_new(false, 60, false, now, "https://hush.maxgfr.fr/".into());
         let creator = LinkSecrets::new(url.clone(), None).unwrap();
         let joiner = LinkSecrets::new(url, None).unwrap();
         let mut ble = stream::Fragmenter::new(185).unwrap();

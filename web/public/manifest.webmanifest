@@ -2,7 +2,7 @@
   "name": "hush",
   "short_name": "hush",
   "description": "Post-quantum, end-to-end encrypted messaging. Send a link, talk, end it: nothing is left. No account, no server.",
-  "id": "/hush/",
+  "id": "/",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

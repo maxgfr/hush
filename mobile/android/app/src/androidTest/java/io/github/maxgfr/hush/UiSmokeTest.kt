@@ -29,7 +29,7 @@ class UiSmokeTest {
         rule.waitUntil(15_000) { rule.onAllNodes(hasTestTag("share-link")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("qr").assertIsDisplayed()
         val link = rule.onNodeWithTag("share-link").fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
-        assertTrue(link, link.startsWith("https://maxgfr.github.io/hush/#"))
+        assertTrue(link, link.startsWith("https://hush.maxgfr.fr/#"))
         rule.onNodeWithTag("status").assertExists()
     }
 }

@@ -28,6 +28,8 @@ final class ViewModelTests: XCTestCase {
         XCTAssertEqual(JoinModel.check("hello"), .failure(.invalid))
         XCTAssertEqual(JoinModel.check(link(minutes: 10, now: Date(timeIntervalSinceNow: -3600))), .failure(.expired))
         XCTAssertTrue(JoinModel.isLink(link()))
+        // A link made at the site's first address is still one.
+        XCTAssertTrue(JoinModel.isLink(link().replacingOccurrences(of: linkBase, with: "https://maxgfr.github.io/hush/")))
         XCTAssertFalse(JoinModel.isLink("https://example.org/"))
     }
 

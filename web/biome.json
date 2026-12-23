@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!dist", "!test-results", "!playwright-report"]
+    "includes": ["**", "!dist", "!test-results", "!playwright-report", "!public/move.html"]
   },
   "formatter": {
     "enabled": true,
