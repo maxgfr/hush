@@ -1,4 +1,4 @@
-import { signal } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { OutgoingDrop } from "../../app/drop";
@@ -20,6 +20,23 @@ import { t } from "../i18n-drop";
 
 /** The drop being sent: it keeps going if the user looks at another screen meanwhile. */
 const active = signal<OutgoingDrop | null>(null);
+/** The files chosen so far: they are still there after a detour (unlocking the contacts). */
+const draft = signal<DropEntry[]>([]);
+
+const warn = (e: Event) => e.preventDefault();
+// Closing the page now would stop the transfer, or leave a link that leads nowhere.
+effect(() => {
+  const d = active.value;
+  const phase = d?.phase.value;
+  const direct = d && !d.sealedToPeople && (d.opts.p2pOnly || d.copyUnavailable.value);
+  const needed =
+    phase === "sealing" ||
+    phase === "uploading" ||
+    (phase === "ready" &&
+      (d?.peer.value === "sending" || (direct && d.peer.value === "none" && !!d.url.value)));
+  if (needed) window.addEventListener("beforeunload", warn);
+  else window.removeEventListener("beforeunload", warn);
+});
 
 function Picker(props: { onAdd: (e: DropEntry[]) => void; big?: boolean }): JSX.Element {
   const files = useRef<HTMLInputElement>(null);
@@ -82,7 +99,13 @@ function Picker(props: { onAdd: (e: DropEntry[]) => void; big?: boolean }): JSX.
 }
 
 function Compose(props: { initial: DropEntry[] }): JSX.Element {
-  const [entries, setEntries] = useState<DropEntry[]>(props.initial);
+  const [entries, setFiles] = useState<DropEntry[]>(
+    props.initial.length ? props.initial : draft.value,
+  );
+  const setEntries = (next: DropEntry[]) => {
+    draft.value = next;
+    setFiles(next);
+  };
   const [ttlMin, setTtlMin] = useState(1440);
   const [once, setOnce] = useState(false);
   const [pass, setPass] = useState("");
@@ -123,6 +146,7 @@ function Compose(props: { initial: DropEntry[] }): JSX.Element {
       target: people ? { kind: "people", contacts: picked, me } : { kind: "link" },
     });
     active.value = drop;
+    draft.value = [];
     void drop.start();
   };
   const folders = new Set(

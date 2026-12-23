@@ -4,10 +4,13 @@
  * (never mid-call).
  */
 import { signal } from "@preact/signals";
+import { inUse } from "../app/state";
 import { trustedScriptUrl } from "../security";
 
 export const updateReady = signal(false);
 let waiting: ServiceWorker | null = null;
+/** The update was accepted in this tab. */
+let accepted = false;
 
 export function registerServiceWorker(): void {
   if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
@@ -35,12 +38,18 @@ export function registerServiceWorker(): void {
   let reloading = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (reloading || !waiting) return;
+    if (!accepted && inUse()) {
+      // Accepted in another tab: this one keeps its conversation, and its banner reloads it.
+      waiting = null;
+      return;
+    }
     reloading = true;
     location.reload();
   });
 }
 
 export function applyUpdate(): void {
+  accepted = true;
   if (waiting) waiting.postMessage({ type: "skip-waiting" });
   else location.reload();
 }
