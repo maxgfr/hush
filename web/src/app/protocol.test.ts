@@ -9,6 +9,7 @@ import {
   encodeChunk,
   MAX_TEXT,
   newId,
+  splitText,
 } from "./protocol";
 
 const json = (v: unknown) => utf8(JSON.stringify(v));
@@ -41,6 +42,18 @@ describe("application protocol", () => {
       const longest = one.repeat(MAX_TEXT);
       expect(msg(longest)).toMatchObject({ text: longest });
       expect(msg(`${longest}${one}`)).toBeNull();
+    }
+  });
+
+  test("a long text is cut at one line end or space, and nothing else is lost", () => {
+    const start = "a".repeat(MAX_TEXT - 1);
+    expect(splitText(`${start}\n\n    word`)).toEqual([`${start}\n`, "    word"]);
+    // Code: every line keeps its indentation, whichever one the cut falls on.
+    const code = Array.from({ length: 200 }, (_, i) => `${" ".repeat(i % 13)}line ${i}`).join("\n");
+    for (let max = 100; max < 130; max++) {
+      const parts = splitText(code, max);
+      expect(parts.join("\n")).toBe(code);
+      expect(parts.every((p) => p.length <= max)).toBe(true);
     }
   });
 

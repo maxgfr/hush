@@ -53,21 +53,26 @@ export type ChatMessage =
 export const MAX_TEXT = 16_000;
 
 /**
- * A long text as messages, cut at a line or a space when there is one. `max` counts JavaScript's
- * string units here, never fewer than the characters: earlier web versions refused more.
+ * A long text as messages, cut at the end of a line, or else at a space, when there is one: the
+ * new message stands for that character, and everything else is kept (the next line's indentation).
+ * `max` counts JavaScript's string units here, never fewer than the characters: earlier web versions
+ * refused more.
  */
 export function splitText(text: string, max = MAX_TEXT): string[] {
   const parts: string[] = [];
   let rest = text;
   while (rest.length > max) {
-    let at = Math.max(rest.lastIndexOf("\n", max), rest.lastIndexOf(" ", max));
+    let at = rest.lastIndexOf("\n", max);
+    if (at < max / 2) at = rest.lastIndexOf(" ", max);
+    let next = at + 1;
     if (at < max / 2) {
       at = max;
       // Never through the middle of an emoji (a surrogate pair).
       if (/[\ud800-\udbff]/.test(rest.charAt(at - 1))) at--;
+      next = at;
     }
     parts.push(rest.slice(0, at));
-    rest = rest.slice(at).trimStart();
+    rest = rest.slice(next);
   }
   return rest ? [...parts, rest] : parts;
 }
