@@ -3,8 +3,8 @@ import { useState } from "preact/hooks";
 import { contactLabel } from "../../app/contacts";
 import { contactsManager, go, myName, showChat } from "../../app/state";
 import {
-  clearHistory,
   type Contact,
+  clearHistory,
   contacts,
   eraseVault,
   type HistoryEntry,

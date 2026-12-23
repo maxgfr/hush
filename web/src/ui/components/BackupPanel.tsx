@@ -30,14 +30,17 @@ export function BackupPanel(): JSX.Element {
 
   // Reading the vault is all that can fail here.
   const doExport = () =>
-    run(async () => {
-      const blob = await exportBackup(pass);
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `hush-backup-${new Date().toISOString().slice(0, 10)}.hush`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-    }, () => t("vaultDamaged"));
+    run(
+      async () => {
+        const blob = await exportBackup(pass);
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `hush-backup-${new Date().toISOString().slice(0, 10)}.hush`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+      },
+      () => t("vaultDamaged"),
+    );
 
   const doImport = (file: File) =>
     run(async () => {

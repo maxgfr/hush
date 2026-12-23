@@ -125,7 +125,10 @@ describe("why a vault does not open", () => {
     lockVault();
     const good = header();
     expect(await failure(unlockVault("wrong passphrase"))).toBe("Decrypt");
-    stored().set("vault-header", good.map((b, i) => (i === 6 ? 9 : b)));
+    stored().set(
+      "vault-header",
+      good.map((b, i) => (i === 6 ? 9 : b)),
+    );
     expect(await failure(unlockVault(PASS))).toBe("version");
     stored().set("vault-header", good.slice(0, 60));
     expect(await failure(unlockVault(PASS))).toBe("damaged");
@@ -139,9 +142,14 @@ describe("backups", () => {
     await saveContact(person("Bob"));
     const file = new Uint8Array(await (await exportBackup("backup")).arrayBuffer());
     expect(await failure(importBackup(file, "wrong"))).toBe("Decrypt");
-    expect(await failure(importBackup(file.map((b, i) => (i === 6 ? 9 : b)), "backup"))).toBe(
-      "version",
-    );
+    expect(
+      await failure(
+        importBackup(
+          file.map((b, i) => (i === 6 ? 9 : b)),
+          "backup",
+        ),
+      ),
+    ).toBe("version");
     expect(await failure(importBackup(file.slice(0, -100), "backup"))).toBe("damaged");
     expect(await failure(importBackup(utf8("just a text file"), "backup"))).toBe("damaged");
     const later = hush().backupExport("backup", utf8('{"v":2,"people":[]}'));

@@ -159,7 +159,9 @@ test("an update accepted in one tab does not reload another tab's conversation",
     await chat.evaluate(() => Object.assign(window, { same: true }));
 
     writeFileSync(worker, `${released.toString()}\n// a newer build`);
-    await home.evaluate(async () => void (await navigator.serviceWorker.getRegistration())?.update());
+    await home.evaluate(
+      async () => void (await navigator.serviceWorker.getRegistration())?.update(),
+    );
     await expect(chat.getByRole("button", { name: "Update" })).toBeVisible();
     await home.evaluate(() => Object.assign(window, { same: true }));
     await home.getByRole("button", { name: "Update" }).click();

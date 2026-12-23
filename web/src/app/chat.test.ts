@@ -127,7 +127,9 @@ describe("long texts", () => {
     chat.peers.value = [bob.peer];
     const text = `a${"🦊".repeat(9000)}`;
     await chat.sendText(text);
-    const texts = bob.sent.map((s) => decodeChat(s.data)).map((m) => (m?.t === "msg" ? m.text : ""));
+    const texts = bob.sent
+      .map((s) => decodeChat(s.data))
+      .map((m) => (m?.t === "msg" ? m.text : ""));
     expect(texts.join("")).toBe(text);
     // Half of an emoji is a lone surrogate.
     expect(texts.filter((x) => /\p{Surrogate}/u.test(x))).toEqual([]);

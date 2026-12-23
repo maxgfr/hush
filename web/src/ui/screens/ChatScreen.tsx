@@ -6,8 +6,8 @@ import { Conversation } from "../../app/conversation";
 import type { PeerConn } from "../../app/peer";
 import { contactsManager, go, manualOpen, view } from "../../app/state";
 import { vaultState } from "../../app/store";
-import { toHex } from "../../lib/bytes";
 import { entriesFromDrop } from "../../drop/entries";
+import { toHex } from "../../lib/bytes";
 import { FileCard } from "../components/FileCard";
 import { Icon } from "../components/Icons";
 import { ManualPanel } from "../components/ManualPanel";
@@ -359,11 +359,7 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
       </header>
 
       {menu && (
-        <div
-          class="menu card"
-          role="menu"
-          ref={menuBox}
-        >
+        <div class="menu card" role="menu" ref={menuBox}>
           {conv?.group && (
             <>
               <button

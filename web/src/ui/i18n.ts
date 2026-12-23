@@ -350,8 +350,7 @@ const en: Record<Key, string> = {
   vaultExists: "This browser already has a vault: unlock it.",
   vaultVersion:
     "This vault comes from another version of hush, which this one cannot open. Update the app if you can.",
-  vaultDamaged:
-    "The vault is damaged: no passphrase will open it. Erase it, then import a backup.",
+  vaultDamaged: "The vault is damaged: no passphrase will open it. Erase it, then import a backup.",
   vaultWorking: "Encrypting…",
   vaultDelete: "Erase the vault",
   vaultDeleteConfirm: "Permanently erase the vault from this device? Make a backup first.",
