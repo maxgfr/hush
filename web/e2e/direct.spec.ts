@@ -20,6 +20,14 @@ test("a one-to-one link: verify, chat, send a file, end", async ({ browser }) =>
   await expect(bob.page.getByText("Verified")).toBeVisible();
   await expect(alice.page.getByRole("heading", { name: "Bob" })).toBeVisible();
 
+  // On a phone, the badge stays clear of the timer next to it.
+  const size = alice.page.viewportSize()!;
+  await alice.page.setViewportSize({ width: 390, height: 780 });
+  const badge = (await alice.page.locator(".verified").boundingBox())!;
+  const timer = (await alice.page.locator(".ttl").boundingBox())!;
+  expect(badge.x + badge.width).toBeLessThanOrEqual(timer.x);
+  await alice.page.setViewportSize(size);
+
   await say(alice, "hello from alice");
   await expect(bob.page.getByText("hello from alice")).toBeVisible();
   await say(bob, "hi alice");

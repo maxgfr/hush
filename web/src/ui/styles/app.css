@@ -671,8 +671,9 @@ figure.qr-wrap {
 }
 .peer-badge {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 0 5px;
   font-weight: 600;
   color: var(--muted);
 }
