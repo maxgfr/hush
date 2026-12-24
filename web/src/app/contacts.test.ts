@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { FakeIndexedDB } from "../../test/fake-idb";
-import { hush, type Identity, loadCore, parseStoredBundle } from "../core/wasm";
+import {
+  hush,
+  type Identity,
+  Kind,
+  loadCore,
+  type OpenedEnvelope,
+  parseStoredBundle,
+} from "../core/wasm";
 import { toB64u, toHex } from "../lib/bytes";
 import type { Rendezvous } from "../net/rendezvous";
 import type { ChatHooks } from "./chat";
@@ -11,6 +18,7 @@ import {
   contacts,
   createVault,
   ensureIdentity,
+  identity,
   initStore,
   lockVault,
   removeContact,
@@ -91,4 +99,46 @@ test("a card renews the bundle, and nothing another tab changed", async () => {
   await unlockVault(PASS);
   expect(contacts.value.map((c) => c.name)).toEqual(["Bobby"]);
   expect(contacts.value[0]?.bundle).not.toBe(bob.bundle);
+}, 30_000);
+
+test("a contact can be called again as soon as the call that got no answer is ended", async () => {
+  const me = identity.value as Identity;
+  let who = hush().Identity.generate();
+  // The lower of the two identifiers is the one that calls.
+  while (toHex(who.idHash) < toHex(me.idHash)) who = hush().Identity.generate();
+  const bob = contactOf(who, "Bob", Date.now());
+  await saveContact(bob);
+  const listeners = new Set<(env: OpenedEnvelope) => void>();
+  const calls: Uint8Array[] = [];
+  const book = new Contacts(
+    {
+      listen(_: unknown, on: (env: OpenedEnvelope) => void) {
+        listeners.add(on);
+        return () => listeners.delete(on);
+      },
+      send(_: unknown, kind: number, __: Uint8Array, { to }: { to: Uint8Array }) {
+        if (kind === Kind.C1) calls.push(to);
+      },
+    } as unknown as Rendezvous,
+    () => "Ana",
+  );
+  const here = (tab: number) => {
+    const from = new Uint8Array(16).fill(tab);
+    for (const on of [...listeners])
+      on({ ts: Date.now(), from, to: null, kind: Kind.HERE, body: who.idHash });
+  };
+  book.watch();
+  try {
+    here(1);
+    here(1);
+    expect(calls.map((to) => to[0])).toEqual([1]); // one call at a time
+    // Bob's page was reloaded: nobody answers, so the call is ended, and he shows up again.
+    book.chats.value.get(bob.key)?.end();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(listeners.size).toBe(1);
+    here(2);
+    expect(calls.map((to) => to[0])).toEqual([1, 2]);
+  } finally {
+    book.stop();
+  }
 }, 30_000);

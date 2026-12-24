@@ -55,6 +55,11 @@ const REQUEST_WAIT_MS = 5 * 60_000;
 /** A one-to-one chat with a saved contact (or a new one met through its identifier). */
 export class ContactChat extends Chat {
   readonly group = false;
+  private over = () => {};
+  /** Resolves once the chat ended, whoever ended it. */
+  readonly ended = new Promise<void>((resolve) => {
+    this.over = resolve;
+  });
 
   constructor(
     readonly contact: Contact | null,
@@ -93,6 +98,7 @@ export class ContactChat extends Chat {
   }
 
   protected cleanup(): void {
+    this.over();
     this.onDone();
   }
 }
@@ -472,9 +478,9 @@ export class Contacts {
     const me = this.me();
     if (!me) return null;
     const key = contact.key;
-    this.handshaking.set(key, Date.now());
     const channel = first?.channel ?? this.listening.get(key)?.channel;
     if (!channel) return null;
+    this.handshaking.set(key, Date.now());
     const psk = first ? new Uint8Array(0) : fromB64u(contact.secret);
     const payload = first
       ? encodeJson({
@@ -503,6 +509,7 @@ export class Contacts {
     }
 
     const c2 = await this.waitFor(
+      chat,
       channel,
       Kind.C2,
       to,
@@ -590,7 +597,7 @@ export class Contacts {
         c2: Uint8Array;
       };
       this.rendezvous.send(channel, Kind.C2, out.c2, { to: env.from });
-      const c3 = await this.waitFor(channel, Kind.C3, env.from, HANDSHAKE_TIMEOUT_MS);
+      const c3 = await this.waitFor(chat, channel, Kind.C3, env.from, HANDSHAKE_TIMEOUT_MS);
       if (!c3) throw new Error("timeout");
       const res = out.state.readC3(c3.body, Date.now()) as EstablishedResult & {
         payload: Uint8Array;
@@ -606,24 +613,28 @@ export class Contacts {
     return chat;
   }
 
-  /** Resolves with the next envelope of `kind` from `from` on `channel`, or null on timeout. */
+  /**
+   * Resolves with the next envelope of `kind` from `from` on `channel`, or null on timeout or
+   * once `chat` ended: the contact can be called again at once.
+   */
   private waitFor(
+    chat: ContactChat,
     channel: Channel,
     kind: number,
     from: Uint8Array,
     ms: number,
   ): Promise<OpenedEnvelope | null> {
     return new Promise((resolve) => {
-      const off = this.rendezvous.listen(channel, (env) => {
-        if (env.kind !== kind || !equalBytes(env.from, from) || !env.to) return;
+      const done = (env: OpenedEnvelope | null) => {
         clearTimeout(timer);
         off();
         resolve(env);
+      };
+      const off = this.rendezvous.listen(channel, (env) => {
+        if (env.kind === kind && equalBytes(env.from, from) && env.to) done(env);
       });
-      const timer = setTimeout(() => {
-        off();
-        resolve(null);
-      }, ms);
+      const timer = setTimeout(() => done(null), ms);
+      void chat.ended.then(() => done(null));
     });
   }
 
