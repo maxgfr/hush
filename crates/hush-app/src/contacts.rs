@@ -24,12 +24,11 @@ use hush_core::identity::Identity;
 use hush_core::lookup::LookupKeys;
 use hush_core::{id, pow};
 use serde_json::json;
-use tokio::sync::oneshot;
 
 use crate::api::{ChatId, ChatKind, ChatStatus, ContactInfo, EndReason, Event, LookupState, Notice, RequestInfo};
 use crate::engine::{Chat, Engine, Internal, PENDING_TIMEOUT, Reply, RtcKey, RtcTx};
 use crate::proto;
-use crate::rtc::{self, RtcCmd};
+use crate::rtc::RtcCmd;
 use crate::signal::{Channel, ChannelId, LinkId, Via};
 use crate::store::Contact;
 use crate::util::{b64u, from_b64u, now_ms, rng};
@@ -831,9 +830,8 @@ impl Engine {
                 self.contact_established(chat, &key, to, &est, name, None, channel);
             }
             (Some(sdp), _) => {
-                let rtc = rtc::spawn((chat, to), self.rtc_opts(), self.rtc_tx_clone());
-                let (tx, rx) = oneshot::channel();
-                let _ = rtc.send(RtcCmd::AcceptOffer(sdp, tx));
+                let rtc = self.open_rtc((chat, to));
+                self.ask_answer((chat, to), &rtc, sdp);
                 self.contacts.hs.insert(
                     chat,
                     Hs::Answering {
@@ -846,14 +844,6 @@ impl Engine {
                         since: Instant::now(),
                     },
                 );
-                let internal = self.internal_tx.clone();
-                tokio::spawn(async move {
-                    let result = rx.await.unwrap_or_else(|_| Err(anyhow!("closed")));
-                    let _ = internal.send(Internal::Answer {
-                        key: (chat, to),
-                        result,
-                    });
-                });
             }
             (None, None) => self.end_chat(chat, EndReason::Failed),
         }
@@ -958,9 +948,8 @@ impl Engine {
             }
             return;
         }
-        let rtc = rtc::spawn((chat, from), self.rtc_opts(), self.rtc_tx_clone());
-        let (tx, rx) = oneshot::channel();
-        let _ = rtc.send(RtcCmd::CreateOffer(tx));
+        let rtc = self.open_rtc((chat, from));
+        self.ask_offer((chat, from), &rtc);
         self.contacts.hs.insert(
             chat,
             Hs::Offering {
@@ -974,14 +963,6 @@ impl Engine {
                 since: Instant::now(),
             },
         );
-        let internal = self.internal_tx.clone();
-        tokio::spawn(async move {
-            let result = rx.await.unwrap_or_else(|_| Err(anyhow!("closed")));
-            let _ = internal.send(Internal::Offer {
-                key: (chat, from),
-                result,
-            });
-        });
     }
 
     pub(crate) fn contact_offer_ready(&mut self, (chat, _): RtcKey, result: Result<String>) {
@@ -1114,10 +1095,6 @@ impl Engine {
             }
         }
         self.emit_contacts();
-    }
-
-    fn rtc_tx_clone(&self) -> tokio::sync::mpsc::UnboundedSender<(RtcKey, rtc::RtcEvent)> {
-        self.rtc_sender()
     }
 
     // ── cards ───────────────────────────────────────────────────────────────

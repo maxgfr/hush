@@ -370,6 +370,11 @@ fn staging(out_dir: &Path, locator: &Locator) -> PathBuf {
     out_dir.join(format!(".hush-drop-{}", &hex::encode(locator.header)[..16]))
 }
 
+/// Forgets an interrupted download that will not be resumed.
+pub fn discard(out_dir: &Path, locator: &Locator) {
+    let _ = fs::remove_dir_all(staging(out_dir, locator));
+}
+
 /// Downloads a drop into `out_dir`, resuming an interrupted download. Returns where each file
 /// was saved (folders are recreated, never overwriting anything).
 ///

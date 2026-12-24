@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use hush_core::bundle::Bundle;
 use hush_core::envelope::{BROADCAST, Envelope, PeerTag, kind};
 use hush_core::handshake::{Established, LinkCreator, LinkCreatorPending, LinkJoiner, LinkJoinerReady};
@@ -44,6 +44,8 @@ use crate::text::{clean_name, clean_text, create_unique, guess_mime, sanitize_fi
 use crate::util::{new_id, now_ms, rng};
 
 mod room;
+#[cfg(test)]
+mod tests;
 
 use room::{Finding, RoomState, Round};
 
@@ -58,15 +60,43 @@ pub(crate) const PENDING_TIMEOUT: Duration = Duration::from_secs(45);
 /// Images that download by themselves, from verified peers, a few at a time.
 const AUTO_DOWNLOAD: u64 = 8 * 1024 * 1024;
 const AUTO_DOWNLOADS: usize = 3;
+/// Nothing came of a file we asked for in this long: it is given up, and can be asked for again.
+const STALLED: Duration = Duration::from_secs(60);
+/// A sealed copy is made before we hear of it: the sender gets more time, at this many bytes per
+/// second at least.
+const SEALING_RATE: u64 = 128 * 1024;
+/// In a room, a peer without a direct path hears from us at least this often, and is away when
+/// nothing came from it for three times as long: nothing else tells that it is gone.
+const KEEP_HEARD: Duration = Duration::from_secs(60);
+const AWAY: Duration = Duration::from_secs(3 * 60);
+/// A goodbye sent before a path worked is said again after this long.
+const GOODBYE_AGAIN: Duration = Duration::from_secs(1);
+/// How long a path has to be there before shared files are offered on it.
+const PATH_SETTLES: Duration = Duration::from_millis(500);
 /// Files sent to one peer at once.
 const MAX_UPLOADS: usize = 8;
+/// Files asked of one peer at once: fewer than it sends (`MAX_UPLOADS`), it refuses the others.
+const MAX_DOWNLOADS: usize = 4;
 /// Frames held for a peer until a path works.
 const MAX_QUEUED_FRAMES: usize = 256;
 /// How long the sealed copy of a file sent in a conversation stays on the blob servers, at most
 /// (it is deleted sooner: by a one-to-one receiver once saved, and by us when the conversation ends).
 const DROP_TTL_MS: u64 = 24 * 3_600_000;
 
-pub(crate) type RtcTx = mpsc::UnboundedSender<RtcCmd>;
+/// Our end of a WebRTC link. A room meets the same tag again: the number tells which link ended, or
+/// which one an offer is for.
+#[derive(Clone)]
+pub(crate) struct RtcTx {
+    tx: mpsc::UnboundedSender<RtcCmd>,
+    id: u64,
+}
+
+impl RtcTx {
+    pub(crate) fn send(&self, cmd: RtcCmd) -> Result<(), mpsc::error::SendError<RtcCmd>> {
+        self.tx.send(cmd)
+    }
+}
+
 pub(crate) type RtcKey = (ChatId, PeerTag);
 pub type Reply<T> = oneshot::Sender<Result<T>>;
 
@@ -140,6 +170,14 @@ pub enum Cmd {
         chat: ChatId,
         path: PathBuf,
         rel: String,
+    },
+    /// Files, with the relative path of each, for everyone in a room and then for each person who
+    /// enters it later (`SendFileAs` only reaches those who are there). They only travel over a
+    /// direct path: no copy of them is ever left on a server. All are offered at once, when the
+    /// last one is hashed.
+    ShareFiles {
+        chat: ChatId,
+        files: Vec<(PathBuf, String)>,
     },
     /// Opens a drop link made by the caller (who sealed its files with the same link), as its
     /// creator: whoever opens it gets the files peer to peer.
@@ -232,11 +270,13 @@ pub(crate) enum Internal {
     /// A WebRTC offer (creator side of a link handshake, responder of a contact handshake).
     Offer {
         key: RtcKey,
+        rtc: RtcTx,
         result: Result<String>,
     },
     /// A WebRTC answer (joiner side, initiator of a contact handshake).
     Answer {
         key: RtcKey,
+        rtc: RtcTx,
         result: Result<String>,
     },
     Pow {
@@ -258,6 +298,14 @@ pub(crate) enum Internal {
         day: u32,
         nonce: u64,
     },
+    /// Files to share, hashed: with the moment they were given to us, and the timer (0: none) that
+    /// ran since.
+    Hashed {
+        chat: ChatId,
+        ts: u64,
+        ttl: u64,
+        files: Vec<Result<HashedFile>>,
+    },
     /// A file we sealed on blob servers for peers without a direct path.
     Dropped {
         chat: ChatId,
@@ -269,6 +317,7 @@ pub(crate) enum Internal {
         chat: ChatId,
         tag: PeerTag,
         id: String,
+        attempt: u64,
         result: Result<PathBuf>,
     },
 }
@@ -320,6 +369,60 @@ pub(crate) struct OutFile {
     size: u64,
     /// The name it was offered under (with its folders).
     rel: String,
+    expires_at: Option<u64>,
+}
+
+/// A file of ours, ready to be offered.
+pub(crate) struct HashedFile {
+    path: PathBuf,
+    size: u64,
+    name: String,
+    /// Set when it goes in a folder.
+    rel: Option<String>,
+    mime: &'static str,
+    sha256: String,
+}
+
+impl HashedFile {
+    /// Reads the whole file.
+    fn read(path: PathBuf, rel: Option<String>) -> Result<Self> {
+        let mut f = std::fs::File::open(&path)?;
+        let size = f.metadata()?.len();
+        if size > proto::MAX_FILE {
+            bail!("files are limited to 4 GB");
+        }
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        let rel = rel.filter(|r| hush_core::drop::valid_path(r));
+        let name = match &rel {
+            Some(r) => r.rsplit('/').next().unwrap_or(r).to_string(),
+            None => path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string(),
+        };
+        Ok(Self {
+            size,
+            mime: guess_mime(&name),
+            sha256: hex::encode(h.finalize()),
+            rel: rel.filter(|r| r.contains('/')),
+            path,
+            name,
+        })
+    }
+}
+
+/// A file offered to whoever enters, besides those who were there.
+struct SharedFile {
+    id: String,
+    /// Its place among all the files ever shared here ([`Peer::shared_seen`]).
+    seq: usize,
+    offer: Value,
+    expires_at: Option<u64>,
 }
 
 struct Upload {
@@ -338,6 +441,49 @@ struct Download {
     file: Option<(std::fs::File, PathBuf)>,
 }
 
+impl Download {
+    fn new(meta: FileMeta) -> Self {
+        Self {
+            meta,
+            got: 0,
+            next: 0,
+            hasher: Sha256::new(),
+            file: None,
+        }
+    }
+
+    /// Its next piece. A full disk is an error: the file would be saved truncated.
+    fn write(&mut self, out_dir: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
+        if self.file.is_none() {
+            self.file = Some(save_target(out_dir, &self.meta)?);
+        }
+        if let Some((f, _)) = &mut self.file {
+            f.write_all(body)?;
+        }
+        self.hasher.update(body);
+        self.got += body.len() as u64;
+        self.next += 1;
+        Ok(())
+    }
+
+    fn discard(self) {
+        if let Some((_, path)) = self.file {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// A file asked for as a sealed copy.
+struct DropWait {
+    meta: FileMeta,
+    /// This request and no other one: the copy may come when we no longer want it.
+    attempt: u64,
+    /// When to stop waiting for the sender. `None`: the copy is being fetched.
+    until: Option<Instant>,
+    /// Stops that.
+    stop: Option<oneshot::Sender<()>>,
+}
+
 pub(crate) struct Peer {
     pub session: Session,
     pub name: String,
@@ -349,15 +495,29 @@ pub(crate) struct Peer {
     since: Instant,
     pub verified_me: bool,
     pub verified_peer: bool,
+    /// Its last authentic frame, or the end of its last direct path if that came later.
+    heard: Instant,
+    /// The last frame that left for it.
+    last_sent: Instant,
+    pub away: bool,
     uploads: Vec<Upload>,
     in_flight: usize,
+    /// Files it offered and we do not have: one that failed can be asked for again.
     offers: HashMap<String, FileMeta>,
     downloads: HashMap<String, Download>,
-    /// Downloads asked for before a path that carries files opened.
+    /// When it last sent a piece of any of them, or was asked for the first. Senders may serve them
+    /// one after the other, so one that waits is not stuck while others come.
+    piece: Instant,
+    /// Downloads asked for before a path that carries files opened, or while enough others ran.
     wanted: Vec<String>,
-    /// Files asked for as a sealed copy, until it is ready (or being fetched).
-    drop_wait: HashMap<String, FileMeta>,
+    /// Files asked for as a sealed copy, until they are saved.
+    drop_wait: HashMap<String, DropWait>,
     path: PathKind,
+    path_since: Instant,
+    /// How many of the files shared in the chat were already gone through for this peer.
+    shared_seen: usize,
+    /// What we last told it about files still to be offered (`shared`).
+    told_more: Option<bool>,
     /// The peer's verified contact card, kept until both sides compared the emojis.
     pub card: Option<Bundle>,
     /// We asked to save each other: store their card as soon as it is here.
@@ -373,6 +533,26 @@ pub(crate) struct Peer {
 impl Peer {
     pub fn verified(&self) -> bool {
         self.verified_me && self.verified_peer
+    }
+
+    /// Whether its path is one that carries files.
+    fn direct(&self) -> bool {
+        matches!(self.path, PathKind::Direct | PathKind::Local(_))
+    }
+
+    /// Gives up a file asked of it.
+    fn forget_request(&mut self, id: &str) -> bool {
+        self.wanted.retain(|w| w != id);
+        let download = self.downloads.remove(id);
+        let waited = self.drop_wait.remove(id);
+        let asked = download.is_some() || waited.is_some();
+        if let Some(dl) = download {
+            dl.discard();
+        }
+        if let Some(stop) = waited.and_then(|w| w.stop) {
+            let _ = stop.send(());
+        }
+        asked
     }
 
     /// Whether anything still carries frames to this peer: a nearby link, WebRTC, the relays
@@ -410,6 +590,15 @@ struct Joining {
     since: Instant,
     /// The digest of the HS2 it answers (in `LinkConv::taken`).
     hs2: [u8; 32],
+    /// The HS1 of theirs we were answering before we took their answer.
+    gave_up: Option<Vec<u8>>,
+}
+
+/// A goodbye that may have come before its peer listened: said once more, then its channel closes.
+struct Farewell {
+    at: Instant,
+    signal: ChannelId,
+    frame: Vec<u8>,
 }
 
 struct FinalLinkReply {
@@ -438,6 +627,14 @@ pub(crate) struct LinkConv {
     room: Option<RoomState>,
 }
 
+impl LinkConv {
+    /// Whether this HS1 is being answered, whoever sent it.
+    fn answers(&self, hs1: &[u8]) -> bool {
+        let creating = self.creating.values().any(|c| c.hs1 == hs1);
+        creating || self.awaiting.values().any(|a| a.hs1 == hs1)
+    }
+}
+
 pub(crate) struct Chat {
     pub kind: ChatKind,
     pub group: bool,
@@ -445,7 +642,15 @@ pub(crate) struct Chat {
     pub link: Option<LinkConv>,
     pub peers: HashMap<PeerTag, Peer>,
     locked: bool,
+    /// Our own user locked it, and nobody unlocked it since.
+    lock_ours: bool,
     outgoing: HashMap<String, OutFile>,
+    /// Files for whoever enters (`Cmd::ShareFiles`), oldest first, and how many there ever were.
+    shared: Vec<SharedFile>,
+    shared_total: usize,
+    /// Batches of them still being read, and how many files could not be.
+    hashing: usize,
+    unread: usize,
     /// Who wrote each message and file (`None`: us). An id is its author's: a peer cannot take
     /// one already used, nor delete someone else's.
     authors: HashMap<String, Option<PeerTag>>,
@@ -470,7 +675,12 @@ impl Chat {
             link: None,
             peers: HashMap::new(),
             locked: false,
+            lock_ours: false,
             outgoing: HashMap::new(),
+            shared: Vec::new(),
+            shared_total: 0,
+            hashing: 0,
+            unread: 0,
             authors: HashMap::new(),
             expiry: HashMap::new(),
             received: HashMap::new(),
@@ -479,6 +689,27 @@ impl Chat {
             ttl: None,
             ended: false,
         }
+    }
+
+    pub fn is_room(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.room.is_some())
+    }
+
+    /// People there, or whose handshake is under way (`but` that one's), on either side: each may
+    /// end up in the conversation, which holds 16 with us.
+    fn places(&self, but: Option<&PeerTag>) -> usize {
+        let mut tags: HashSet<&PeerTag> = self.peers.keys().collect();
+        if let Some(l) = &self.link {
+            tags.extend(l.creating.keys().chain(l.awaiting.keys()).chain(l.joining.keys()));
+        }
+        tags.len() - usize::from(but.is_some_and(|t| tags.contains(t)))
+    }
+
+    /// Whether nobody more can come in. In a room, someone away leaves their place to whoever was
+    /// let in.
+    fn full(&self) -> bool {
+        let away = self.peers.values().filter(|p| p.away).count();
+        self.places(None) - away >= MAX_GROUP - 1
     }
 
     pub fn contact_key(&self) -> Option<&str> {
@@ -499,8 +730,8 @@ pub(crate) struct Engine {
     host: Option<Arc<dyn LocalHost>>,
     pub(crate) rdv: Rendezvous,
     local_out: mpsc::UnboundedReceiver<(LinkId, Vec<u8>)>,
-    rtc_tx: mpsc::UnboundedSender<(RtcKey, RtcEvent)>,
-    rtc_rx: mpsc::UnboundedReceiver<(RtcKey, RtcEvent)>,
+    rtc_tx: mpsc::UnboundedSender<((RtcKey, u64), RtcEvent)>,
+    rtc_rx: mpsc::UnboundedReceiver<((RtcKey, u64), RtcEvent)>,
     pub(crate) internal_tx: mpsc::UnboundedSender<Internal>,
     internal_rx: mpsc::UnboundedReceiver<Internal>,
     pub(crate) chats: HashMap<ChatId, Chat>,
@@ -518,6 +749,9 @@ pub(crate) struct Engine {
     /// Rooms on their way to a conversation: being derived, or asked whether they are open.
     findings: HashMap<u64, Finding>,
     next_finding: u64,
+    next_rtc: u64,
+    next_attempt: u64,
+    farewells: Vec<Farewell>,
 }
 
 impl Engine {
@@ -550,6 +784,9 @@ impl Engine {
             blossom: Blossom::new(),
             findings: HashMap::new(),
             next_finding: 1,
+            next_rtc: 1,
+            next_attempt: 1,
+            farewells: Vec::new(),
         }
     }
 
@@ -561,15 +798,37 @@ impl Engine {
         self.cfg.name.clone()
     }
 
-    pub(crate) fn rtc_sender(&self) -> mpsc::UnboundedSender<(RtcKey, RtcEvent)> {
-        self.rtc_tx.clone()
-    }
-
-    pub(crate) fn rtc_opts(&self) -> RtcOptions {
-        RtcOptions {
+    pub(crate) fn open_rtc(&mut self, key: RtcKey) -> RtcTx {
+        let opts = RtcOptions {
             ice_servers: self.cfg.ice_servers.clone(),
             relay_only: self.cfg.relay_only,
+        };
+        let id = self.next_rtc;
+        self.next_rtc += 1;
+        RtcTx {
+            tx: rtc::spawn((key, id), opts, self.rtc_tx.clone()),
+            id,
         }
+    }
+
+    pub(crate) fn ask_offer(&self, key: RtcKey, rtc: &RtcTx) {
+        let (tx, rx) = oneshot::channel();
+        let _ = rtc.send(RtcCmd::CreateOffer(tx));
+        let (internal, rtc) = (self.internal_tx.clone(), rtc.clone());
+        tokio::spawn(async move {
+            let result = rx.await.unwrap_or_else(|_| Err(anyhow!("closed")));
+            let _ = internal.send(Internal::Offer { key, rtc, result });
+        });
+    }
+
+    pub(crate) fn ask_answer(&self, key: RtcKey, rtc: &RtcTx, sdp: String) {
+        let (tx, rx) = oneshot::channel();
+        let _ = rtc.send(RtcCmd::AcceptOffer(sdp, tx));
+        let (internal, rtc) = (self.internal_tx.clone(), rtc.clone());
+        tokio::spawn(async move {
+            let result = rx.await.unwrap_or_else(|_| Err(anyhow!("closed")));
+            let _ = internal.send(Internal::Answer { key, rtc, result });
+        });
     }
 
     /// Runs until `Shutdown` (or every handle is dropped).
@@ -588,7 +847,7 @@ impl Engine {
                     self.on_envelope(ch, env, Via::Network);
                 }
                 ev = self.rtc_rx.recv() => {
-                    if let Some((key, ev)) = ev { self.on_rtc(key, ev); }
+                    if let Some(((key, id), ev)) = ev { self.on_rtc(key, id, ev); }
                 }
                 out = self.local_out.recv() => {
                     if let Some((link, payload)) = out { self.local_write_envelope(link, &payload); }
@@ -609,6 +868,11 @@ impl Engine {
         }
         // Give farewells a moment to leave.
         tokio::time::sleep(Duration::from_millis(300)).await;
+        if !self.farewells.is_empty() {
+            tokio::time::sleep(GOODBYE_AGAIN).await;
+            self.say_farewells();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
     }
 
     async fn on_command(&mut self, c: Cmd) {
@@ -664,6 +928,21 @@ impl Engine {
                         notice: Notice::CannotSend { reason: e.to_string() },
                     });
                 }
+            }
+            Cmd::ShareFiles { chat, files } => {
+                let Some(c) = self.chats.get_mut(&chat).filter(|c| !c.ended) else {
+                    return;
+                };
+                c.hashing += 1;
+                // The timer runs from now, as set now: reading a folder can take minutes.
+                let (ts, ttl) = (now_ms(), c.ttl.unwrap_or(self.cfg.ttl));
+                let tx = self.internal_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let hash =
+                        |(path, rel): (PathBuf, String)| HashedFile::read(path, Some(rel.clone())).with_context(|| rel);
+                    let files = files.into_iter().map(hash).collect();
+                    let _ = tx.send(Internal::Hashed { chat, ts, ttl, files });
+                });
             }
             Cmd::GetFile { chat, id } => self.request_file(chat, &id),
             Cmd::CancelFile { chat, id } => self.cancel_file(chat, &id),
@@ -749,26 +1028,33 @@ impl Engine {
 
     fn on_internal(&mut self, i: Internal) {
         match i {
-            Internal::Offer { key, result } => {
+            Internal::Offer { key, rtc, result } => {
                 if self.contacts_owns(&key) {
                     self.contact_offer_ready(key, result);
                 } else {
-                    self.link_offer_ready(key, result);
+                    self.link_offer_ready(key, &rtc, result);
                 }
             }
-            Internal::Answer { key, result } => {
+            Internal::Answer { key, rtc, result } => {
                 if self.contacts_owns(&key) {
                     self.contact_answer_ready(key, result);
                 } else {
-                    self.link_answer_ready(key, result);
+                    self.link_answer_ready(key, &rtc, result);
                 }
             }
             Internal::Pow { key, nonce } => self.request_pow_ready(&key, nonce),
             Internal::RoomRoot { finding, result } => self.room_root_ready(finding, result),
             Internal::RoomKeys { finding, result } => self.room_keys_ready(finding, result),
             Internal::Stamp { chat, day, nonce } => self.stamp_ready(chat, day, nonce),
+            Internal::Hashed { chat, ts, ttl, files } => self.share_files(chat, ts, ttl, files),
             Internal::Dropped { chat, id, result } => self.dropped(chat, &id, result),
-            Internal::Fetched { chat, tag, id, result } => self.fetched(chat, &tag, &id, result),
+            Internal::Fetched {
+                chat,
+                tag,
+                id,
+                attempt,
+                result,
+            } => self.fetched(chat, &tag, &id, attempt, result),
         }
     }
 
@@ -777,8 +1063,10 @@ impl Engine {
         self.tick_findings();
         let now = now_ms();
         let ids: Vec<ChatId> = self.chats.keys().copied().collect();
+        self.farewells_due();
         for id in ids {
             self.tick_link(id, now);
+            self.withdraw_expired(id, now);
             let tags: Vec<PeerTag> = self
                 .chats
                 .get(&id)
@@ -786,23 +1074,22 @@ impl Engine {
                 .unwrap_or_default();
             for tag in tags {
                 let mut out = Vec::new();
-                let mut changed = false;
                 if let Some(p) = self.chats.get_mut(&id).and_then(|c| c.peers.get_mut(&tag)) {
                     out = p.session.poll(now, &mut rng());
                     if p.local.is_none() && !p.rtc_open && !p.relayed && p.since.elapsed() >= DIRECT_TIMEOUT {
                         p.relayed = true;
-                        changed = true;
                     }
                 }
                 for (l, f) in out {
                     self.send_frame(id, &tag, l, f);
                 }
-                if changed {
-                    self.refresh_path(id, &tag);
-                    self.fail_wanted(id, &tag);
-                }
+                self.refresh_path(id, &tag);
+                self.keep_heard(id, &tag);
+                self.give_up_stalled(id, &tag);
                 self.pump(id, &tag);
+                self.next_wanted(id, &tag);
             }
+            self.offer_shared(id, now);
         }
         if self.cfg.discard_files {
             let gone: Vec<(ChatId, String)> = self
@@ -882,10 +1169,17 @@ impl Engine {
         Ok(id)
     }
 
+    /// Makes our HS1, in place of the one before, and sends it.
     fn start_joining(&mut self, chat: ChatId) {
-        let hello = proto::hello(&self.cfg.name, None);
         let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) else {
             return;
+        };
+        let hello = match &mut l.room {
+            Some(r) => {
+                r.asked_at = Instant::now();
+                proto::room_hello(&self.cfg.name, &self.rdv.tag, now_ms())
+            }
+            None => proto::hello(&self.cfg.name, None),
         };
         let (state, hs1) = LinkJoiner::start(&l.keys, &hello, &mut rng());
         l.joiner = Some(state);
@@ -950,12 +1244,12 @@ impl Engine {
     fn send_hs1(&mut self, chat: ChatId, hs1: &[u8]) {
         let Some(ch) = self.link_channel(chat) else { return };
         if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
-            l.last_hs1 = Instant::now();
             // By approval, HS1 only travels inside a knock.
             if l.room.as_ref().is_some_and(|r| !r.passphrase) {
                 self.send_knock(chat);
                 return;
             }
+            l.last_hs1 = Instant::now();
         }
         if let Some(code) = self.rdv.send(ch, kind::HS1, hs1, None)
             && self.rdv.manual
@@ -1020,7 +1314,13 @@ impl Engine {
             self.end_chat(id, EndReason::Expired);
             return;
         }
-        let due = l.hs1.is_some() && l.last_hs1.elapsed() >= RESEND;
+        // Members of a passphrase room refuse an old HS1.
+        let stale = waiting
+            && l.joining.is_empty()
+            && l.room.as_ref().is_some_and(|r| {
+                r.passphrase && !r.entered && l.hs1.is_some() && r.asked_at.elapsed() >= room::ASK_AFRESH
+            });
+        let due = l.hs1.is_some() && !stale && l.last_hs1.elapsed() >= RESEND;
         let resend = match &mut l.room {
             Some(_) if !due => false,
             Some(r) => match r.next_round() {
@@ -1045,6 +1345,9 @@ impl Engine {
             }
             alive
         });
+        if stale {
+            self.start_joining(id);
+        }
         if let Some(hs1) = hs1 {
             self.send_hs1(id, &hs1);
         }
@@ -1125,13 +1428,13 @@ impl Engine {
             }
             return;
         }
-        if l.answered.contains(&from) {
+        if l.answered.contains(&from) || (l.room.is_some() && l.answers(hs1)) {
             return;
         }
         let pending = l.creating.len() + l.awaiting.len();
         let full = if c.group {
             // Someone holding the link could otherwise open connections without end.
-            c.locked || c.peers.len() >= MAX_GROUP - 1 || pending >= MAX_PENDING
+            c.locked || c.full() || pending >= MAX_PENDING
         } else {
             !c.peers.is_empty() || pending > 0
         };
@@ -1144,16 +1447,20 @@ impl Engine {
         let Ok((state, payload)) = LinkCreatorPending::read_hs1(&l.keys, hs1) else {
             return; // not someone holding this link (or a wrong passphrase)
         };
-        let name = proto::parse_hello(&payload).map(|h| h.name).unwrap_or_default();
+        let hello = proto::parse_hello(&payload).unwrap_or_default();
+        if l.room.as_ref().is_some_and(|r| !r.accepts(&hello, &from, now_ms())) {
+            return;
+        }
+        let name = hello.name;
         self.set_connecting(chat);
-        let (opts, rtc_tx) = (self.rtc_opts(), self.rtc_tx.clone());
+        let rtc = local.is_none().then(|| self.open_rtc((chat, from)));
         let l = self
             .chats
             .get_mut(&chat)
             .and_then(|c| c.link.as_mut())
             .expect("checked");
         l.answered.insert(from);
-        if local.is_some() {
+        let Some(rtc) = rtc else {
             // A nearby link: no WebRTC, the session travels on it.
             let Ok((creator, hs2)) = state.write_hs2(&proto::hello(&self.cfg.name, None), &mut rng()) else {
                 l.answered.remove(&from);
@@ -1172,8 +1479,7 @@ impl Engine {
             );
             self.send_link(chat, kind::HS2, &hs2, from);
             return;
-        }
-        let rtc = rtc::spawn((chat, from), opts, rtc_tx);
+        };
         l.creating.insert(
             from,
             CreatingLink {
@@ -1184,22 +1490,17 @@ impl Engine {
                 hs1: hs1.to_vec(),
             },
         );
-        let (tx, rx) = oneshot::channel();
-        let _ = rtc.send(RtcCmd::CreateOffer(tx));
-        let internal = self.internal_tx.clone();
-        tokio::spawn(async move {
-            let result = rx.await.unwrap_or_else(|_| Err(anyhow!("closed")));
-            let _ = internal.send(Internal::Offer {
-                key: (chat, from),
-                result,
-            });
-        });
+        self.ask_offer((chat, from), &rtc);
     }
 
-    fn link_offer_ready(&mut self, (chat, from): RtcKey, result: Result<String>) {
+    /// `asked`: the connection the offer is for. The handshake it was made for may be over.
+    fn link_offer_ready(&mut self, (chat, from): RtcKey, asked: &RtcTx, result: Result<String>) {
         let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) else {
             return;
         };
+        if l.creating.get(&from).is_none_or(|c| c.rtc.id != asked.id) {
+            return;
+        }
         let Some(CreatingLink {
             state, name, rtc, hs1, ..
         }) = l.creating.remove(&from)
@@ -1231,23 +1532,18 @@ impl Engine {
     }
 
     fn on_hs3(&mut self, chat: ChatId, from: PeerTag, hs3: &[u8]) {
-        let Some(a) = self
-            .chats
-            .get_mut(&chat)
-            .and_then(|c| c.link.as_mut())
-            .and_then(|l| l.awaiting.remove(&from))
-        else {
+        let Some(c) = self.chats.get_mut(&chat) else { return };
+        let Some(l) = c.link.as_mut() else { return };
+        // One that does not match changes nothing: the real one can still come.
+        let Some(Ok((payload, est))) = l.awaiting.get(&from).map(|a| a.creator.read_hs3(hs3)) else {
             return;
         };
-        let Ok((payload, est)) = a.creator.read_hs3(hs3) else {
-            if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
-                l.answered.remove(&from);
-            }
-            if let Some(r) = a.rtc {
-                let _ = r.send(RtcCmd::Close);
-            }
+        let a = l.awaiting.remove(&from).expect("checked");
+        // Others may have come in since its HS1.
+        if c.group && c.peers.len() >= MAX_GROUP - 1 && !self.make_room(chat) {
+            self.turn_away(chat, &from, &est, a.rtc);
             return;
-        };
+        }
         if let (Some(r), Some(sdp)) = (&a.rtc, proto::parse_hello(&payload).and_then(|h| h.sdp)) {
             let _ = r.send(RtcCmd::AcceptAnswer(sdp));
         }
@@ -1266,7 +1562,7 @@ impl Engine {
         // racing the creator's) would add a hidden peer to the conversation.
         if (l.answered.contains(&from) && !yields)
             || (!c.group && (!c.peers.is_empty() || !l.joining.is_empty()))
-            || c.peers.len() + l.joining.len() >= MAX_GROUP - 1
+            || (c.group && c.places(Some(&from)) >= MAX_GROUP - 1)
             || l.joining.len() >= MAX_PENDING
         {
             return;
@@ -1282,14 +1578,15 @@ impl Engine {
             return;
         };
         let hello = proto::parse_hello(&payload).unwrap_or_default();
+        let mut gave_up = None;
         if yields {
             if hello.sdp.is_none() {
                 return;
             }
-            self.drop_answer(chat, &from);
+            gave_up = self.drop_answer(chat, &from);
         }
         self.set_connecting(chat);
-        let (opts, rtc_tx) = (self.rtc_opts(), self.rtc_tx.clone());
+        let rtc = hello.sdp.is_some().then(|| self.open_rtc((chat, from)));
         let l = self
             .chats
             .get_mut(&chat)
@@ -1297,15 +1594,14 @@ impl Engine {
             .expect("checked");
         l.answered.insert(from);
         l.taken.insert(digest);
-        match (hello.sdp, local) {
+        match (hello.sdp.zip(rtc), local) {
             (None, Some(_)) => {
                 // The member answered over a nearby link: no WebRTC.
                 let (hs3, est) = ready.write_hs3(&proto::hello(&self.cfg.name, None));
                 self.send_link(chat, kind::HS3, &hs3, from);
                 self.add_peer(chat, from, &est, hello.name, None, ch, false);
             }
-            (Some(sdp), _) => {
-                let rtc = rtc::spawn((chat, from), opts, rtc_tx);
+            (Some((sdp, rtc)), _) => {
                 l.joining.insert(
                     from,
                     Joining {
@@ -1314,18 +1610,10 @@ impl Engine {
                         rtc: rtc.clone(),
                         since: Instant::now(),
                         hs2: digest,
+                        gave_up,
                     },
                 );
-                let (tx, rx) = oneshot::channel();
-                let _ = rtc.send(RtcCmd::AcceptOffer(sdp, tx));
-                let internal = self.internal_tx.clone();
-                tokio::spawn(async move {
-                    let result = rx.await.unwrap_or_else(|_| Err(anyhow!("closed")));
-                    let _ = internal.send(Internal::Answer {
-                        key: (chat, from),
-                        result,
-                    });
-                });
+                self.ask_answer((chat, from), &rtc, sdp);
             }
             (None, None) => {
                 l.answered.remove(&from);
@@ -1334,22 +1622,25 @@ impl Engine {
         }
     }
 
-    fn link_answer_ready(&mut self, (chat, from): RtcKey, result: Result<String>) {
-        let Some(Joining {
-            ready, name, rtc, hs2, ..
-        }) = self
-            .chats
-            .get_mut(&chat)
-            .and_then(|c| c.link.as_mut())
-            .and_then(|l| l.joining.remove(&from))
-        else {
+    fn link_answer_ready(&mut self, (chat, from): RtcKey, asked: &RtcTx, result: Result<String>) {
+        let Some(c) = self.chats.get_mut(&chat) else { return };
+        let Some(l) = c.link.as_mut() else { return };
+        if l.joining.get(&from).is_none_or(|j| j.rtc.id != asked.id) {
             return;
-        };
-        let Ok(answer) = result else {
-            if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
-                l.answered.remove(&from);
-                l.taken.remove(&hs2);
-            }
+        }
+        let Joining {
+            ready,
+            name,
+            rtc,
+            hs2,
+            gave_up,
+            ..
+        } = l.joining.remove(&from).expect("checked");
+        // Others may have come in since: without our HS3, that member forgets us in a while.
+        let full = c.group && c.peers.len() >= MAX_GROUP - 1;
+        let Some(answer) = result.ok().filter(|_| !full) else {
+            l.answered.remove(&from);
+            l.taken.remove(&hs2);
             let _ = rtc.send(RtcCmd::Close);
             return;
         };
@@ -1368,6 +1659,86 @@ impl Engine {
         self.send_link(chat, kind::HS3, &hs3, from);
         let ch = self.link_channel(chat);
         self.add_peer(chat, from, &est, name, Some(rtc), ch, false);
+        if let Some(hs1) = gave_up {
+            self.hs1_spent(chat, from, &hs1);
+        }
+    }
+
+    /// Ends with whoever has been silent the longest among those away from a full room. False:
+    /// nobody is.
+    fn make_room(&mut self, chat: ChatId) -> bool {
+        let away = self.chats.get(&chat).and_then(|c| {
+            let away = c.peers.iter().filter(|(_, p)| p.away);
+            away.min_by_key(|(_, p)| p.heard).map(|(tag, _)| *tag)
+        });
+        let Some(tag) = away else { return false };
+        self.say_goodbye(chat, &tag);
+        self.drop_peer(chat, &tag, false);
+        true
+    }
+
+    /// Ends at once with someone whose handshake is over, but who has no place here.
+    fn turn_away(&mut self, chat: ChatId, tag: &PeerTag, est: &Established, rtc: Option<RtcTx>) {
+        if let Some(r) = rtc {
+            let _ = r.send(RtcCmd::Close);
+        }
+        if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
+            l.answered.remove(tag);
+        }
+        let mut session = Session::new(est, now_ms());
+        let sk = session.signal_keys();
+        if let Some(bye) = session.close() {
+            let signal = self.rdv.add(Channel::new(sk.env_key(), move |d| sk.topic(d)));
+            self.farewell(signal, bye);
+        }
+    }
+
+    // ── goodbyes ────────────────────────────────────────────────────────────
+
+    /// Tells a peer that we end with it. Nothing else will: before a path works, the goodbye does
+    /// not wait for one with the other frames, which are dropped with the peer.
+    fn say_goodbye(&mut self, chat: ChatId, tag: &PeerTag) {
+        let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) else {
+            return;
+        };
+        let Some(bye) = p.session.close() else { return };
+        if p.path == PathKind::Connecting {
+            let signal = p.signal;
+            self.farewell(signal, bye);
+        } else {
+            self.send_frame(chat, tag, lane::CTRL, bye);
+        }
+    }
+
+    /// Sends a goodbye over the relays, now and a moment later. Its channel stays until then.
+    fn farewell(&mut self, signal: ChannelId, frame: Vec<u8>) {
+        self.rdv.send(signal, kind::SESSION, &frame, None);
+        self.farewells.push(Farewell {
+            at: Instant::now() + GOODBYE_AGAIN,
+            signal,
+            frame,
+        });
+    }
+
+    fn farewells_due(&mut self) {
+        if self.farewells.iter().any(|f| f.at <= Instant::now()) {
+            self.say_farewells();
+        }
+    }
+
+    fn say_farewells(&mut self) {
+        for f in std::mem::take(&mut self.farewells) {
+            self.rdv.send(f.signal, kind::SESSION, &f.frame, None);
+            self.rdv.remove(f.signal);
+        }
+    }
+
+    /// The channel of a session that is over, unless a goodbye still goes there.
+    fn close_signal(&mut self, signal: ChannelId) {
+        self.session_channels.remove(&signal);
+        if self.farewells.iter().all(|f| f.signal != signal) {
+            self.rdv.remove(signal);
+        }
     }
 
     /// A finished handshake: the peer's session, on whichever path is there. `rdv_channel` is
@@ -1417,15 +1788,22 @@ impl Engine {
                 relayed: false,
                 signal,
                 since: Instant::now(),
+                heard: Instant::now(),
+                last_sent: Instant::now(),
+                away: false,
                 verified_me: verified,
                 verified_peer: verified,
                 uploads: Vec::new(),
                 in_flight: 0,
                 offers: HashMap::new(),
                 downloads: HashMap::new(),
+                piece: Instant::now(),
                 wanted: Vec::new(),
                 drop_wait: HashMap::new(),
                 path: PathKind::Connecting,
+                path_since: Instant::now(),
+                shared_seen: 0,
+                told_more: None,
                 card: None,
                 saving: false,
                 secret: None,
@@ -1451,8 +1829,17 @@ impl Engine {
         self.refresh_path(chat, &tag);
         let n = self.cfg.name.clone();
         self.send_app(chat, &tag, lane::CTRL, json!({"t": "name", "name": n}));
-        let locked = self.chats.get(&chat).is_some_and(|c| c.locked);
-        if locked {
+        // In a room, who told us that it is locked may be a stranger who answered our knock (see
+        // `room_joined`): only our own lock is ours to tell.
+        let locked = |c: &Chat| {
+            let by_approval = c
+                .link
+                .as_ref()
+                .and_then(|l| l.room.as_ref())
+                .is_some_and(|r| !r.passphrase);
+            c.lock_ours || (c.locked && !by_approval)
+        };
+        if self.chats.get(&chat).is_some_and(locked) {
             self.send_app(chat, &tag, lane::CTRL, json!({"t": "lock", "locked": true}));
         }
         self.room_joined(chat, &tag);
@@ -1499,9 +1886,16 @@ impl Engine {
         if path == p.path {
             return;
         }
+        let mut lost = false;
         let queued = match self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) {
             Some(p) => {
+                let before = p.direct();
                 p.path = path;
+                p.path_since = Instant::now();
+                lost = before && !p.direct();
+                if lost {
+                    p.heard = Instant::now();
+                }
                 std::mem::take(&mut p.queued)
             }
             None => Vec::new(),
@@ -1514,6 +1908,12 @@ impl Engine {
             peer: tag_hex(tag),
             path,
         });
+        if lost {
+            self.stop_files(chat, tag);
+        }
+        if path == PathKind::Relayed {
+            self.ask_wanted_sealed(chat, tag);
+        }
         if matches!(path, PathKind::Local(_) | PathKind::Direct) {
             let wanted = self
                 .chats
@@ -1528,31 +1928,61 @@ impl Engine {
         }
     }
 
-    fn on_rtc(&mut self, (chat, tag): RtcKey, ev: RtcEvent) {
+    fn on_rtc(&mut self, (chat, tag): RtcKey, id: u64, ev: RtcEvent) {
+        // Of a link we gave up, or replaced since: its end is not that of the present one.
+        let Some(p) = self
+            .chats
+            .get_mut(&chat)
+            .and_then(|c| c.peers.get_mut(&tag))
+            .filter(|p| p.rtc.as_ref().is_some_and(|r| r.id == id))
+        else {
+            return;
+        };
         match ev {
             RtcEvent::Open => {
-                if let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(&tag)) {
-                    p.rtc_open = true;
-                }
+                p.rtc_open = true;
                 self.refresh_path(chat, &tag);
             }
             RtcEvent::Frame(frame) => self.on_frame(chat, &tag, &frame, None),
             RtcEvent::Closed => {
-                if self.closed_earlier(chat, &tag) {
-                    return;
-                }
-                if let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(&tag)) {
-                    p.rtc_open = false;
-                    p.rtc = None;
-                }
+                p.rtc_open = false;
+                p.rtc = None;
                 self.refresh_path(chat, &tag);
             }
             RtcEvent::Sent => {
-                if let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(&tag)) {
-                    p.in_flight = p.in_flight.saturating_sub(1);
-                }
+                p.in_flight = p.in_flight.saturating_sub(1);
                 self.pump(chat, &tag);
             }
+        }
+    }
+
+    /// In a room, says something to a peer without a direct path that heard nothing from us for a
+    /// while, and notes whether it is silent itself.
+    fn keep_heard(&mut self, chat: ChatId, tag: &PeerTag) {
+        let Some(c) = self.chats.get_mut(&chat).filter(|c| c.is_room()) else {
+            return;
+        };
+        let Some(p) = c.peers.get_mut(tag) else { return };
+        let quiet = p.path == PathKind::Relayed && p.last_sent.elapsed() >= KEEP_HEARD;
+        self.note_away(chat, tag);
+        if quiet {
+            let name = self.cfg.name.clone();
+            self.send_app(chat, tag, lane::CTRL, json!({"t": "name", "name": name}));
+        }
+    }
+
+    fn note_away(&mut self, chat: ChatId, tag: &PeerTag) {
+        let Some(c) = self.chats.get_mut(&chat).filter(|c| c.is_room()) else {
+            return;
+        };
+        let Some(p) = c.peers.get_mut(tag) else { return };
+        let away = !p.direct() && p.heard.elapsed() >= AWAY;
+        if std::mem::replace(&mut p.away, away) != away {
+            self.emit(Event::PeerAway {
+                chat,
+                peer: tag_hex(tag),
+                away,
+            });
         }
     }
 
@@ -1564,6 +1994,7 @@ impl Engine {
             p.queued.push((l, frame));
             return;
         }
+        p.last_sent = Instant::now();
         let p = &self.chats[&chat].peers[tag];
         if let Some(link) = p.local
             && self.links.contains_key(&link)
@@ -1607,6 +2038,8 @@ impl Engine {
         let Ok(opened) = p.session.open(frame, now_ms(), &mut rng()) else {
             return;
         };
+        p.heard = Instant::now();
+        let was_away = p.away;
         // A peer on a nearby link sends there. Its frames coming another way mean the link we
         // chose is not its own (someone nearby replayed its envelopes to draw our traffic): stop
         // sending there.
@@ -1618,6 +2051,9 @@ impl Engine {
                 l.peer = None;
             }
             self.refresh_path(chat, tag);
+        }
+        if was_away {
+            self.note_away(chat, tag);
         }
         for (l, f) in opened.replies {
             self.send_frame(chat, tag, l, f);
@@ -1635,13 +2071,9 @@ impl Engine {
         let Some(p) = c.peers.remove(tag) else { return };
         let group = c.group;
         discard_partial(&p);
-        if let Some(room) = c.link.as_mut().and_then(|l| {
-            // The same tab may come back to a room: its tag stays, its next HS1 is a new one.
-            l.room.is_some().then(|| l.answered.remove(tag));
-            l.room.as_mut()
-        }) && p.rtc.is_some()
-        {
-            room.closing(*tag);
+        // The same tab may come back to a room: its tag stays, its next HS1 is a new one.
+        if let Some(l) = c.link.as_mut().filter(|l| l.room.is_some()) {
+            l.answered.remove(tag);
         }
         if let Some(r) = p.rtc.clone() {
             close_later(r);
@@ -1649,8 +2081,7 @@ impl Engine {
         if let Some(l) = p.local.and_then(|l| self.links.get_mut(&l)) {
             l.peer = None;
         }
-        self.rdv.remove(p.signal);
-        self.session_channels.remove(&p.signal);
+        self.close_signal(p.signal);
         self.emit(Event::PeerLeft {
             chat,
             peer: tag_hex(tag),
@@ -1679,14 +2110,7 @@ impl Engine {
         }
         let tags: Vec<PeerTag> = c.peers.keys().copied().collect();
         for tag in &tags {
-            if let Some(bye) = self
-                .chats
-                .get_mut(&chat)
-                .and_then(|c| c.peers.get_mut(tag))
-                .and_then(|p| p.session.close())
-            {
-                self.send_frame(chat, tag, lane::CTRL, bye);
-            }
+            self.say_goodbye(chat, tag);
         }
         let c = self.chats.get_mut(&chat).expect("checked");
         c.ended = true;
@@ -1712,8 +2136,7 @@ impl Engine {
             close_later(r);
         }
         for s in signals {
-            self.rdv.remove(s);
-            self.session_channels.remove(&s);
+            self.close_signal(s);
         }
         if let Some(ch) = link_ch {
             self.rdv.remove(ch);
@@ -1796,6 +2219,7 @@ impl Engine {
                     return;
                 }
                 c.locked = locked;
+                c.lock_ours = false;
                 let by = c.peers.get(tag).map(|p| p.name.clone()).unwrap_or_default();
                 self.emit(Event::Locked { chat, locked });
                 self.emit(Event::Notice {
@@ -1849,6 +2273,10 @@ impl Engine {
                     return;
                 }
                 c.authors.remove(&id);
+                if let Some(p) = c.peers.get_mut(tag) {
+                    p.offers.remove(&id);
+                }
+                self.fail_download(chat, tag, &id, "the sender withdrew it");
                 self.forget_history(chat, &id);
                 self.discard_received(chat, &id);
                 self.emit(Event::MessageDeleted { chat, id });
@@ -1895,32 +2323,30 @@ impl Engine {
                 }
             }
             ChatMsg::FileCancel { id } => {
-                let waited = self
-                    .chats
-                    .get_mut(&chat)
-                    .and_then(|c| c.peers.get_mut(tag))
-                    .and_then(|p| p.drop_wait.remove(&id));
-                if waited.is_some() {
-                    self.emit(Event::FileFailed {
-                        chat,
-                        id,
-                        reason: "the sender could not seal a copy on the blob servers".into(),
-                    });
+                let Some(c) = self.chats.get_mut(&chat) else { return };
+                let Some(p) = c.peers.get_mut(tag) else { return };
+                if c.outgoing.contains_key(&id) {
+                    // One of ours: they no longer want it.
+                    p.uploads.retain(|u| u.id != id);
+                    if let Some(waiting) = c.dropping.get_mut(&id) {
+                        waiting.retain(|t| t != tag);
+                    }
                     return;
                 }
-                let removed = self
-                    .chats
-                    .get_mut(&chat)
-                    .and_then(|c| c.peers.get_mut(tag))
-                    .and_then(|p| p.downloads.remove(&id));
-                if let Some(dl) = removed {
-                    if let Some((_, path)) = dl.file {
-                        let _ = std::fs::remove_file(path);
-                    }
-                    self.emit(Event::FileFailed {
+                let reason = if p.drop_wait.contains_key(&id) {
+                    "files need a direct connection here: the sender gave no copy through a server"
+                } else {
+                    "cancelled"
+                };
+                self.fail_download(chat, tag, &id, reason);
+            }
+            ChatMsg::Shared { more, missing } => {
+                if self.chats.get(&chat).is_some_and(Chat::is_room) {
+                    self.emit(Event::Sharing {
                         chat,
-                        id,
-                        reason: "cancelled".into(),
+                        peer,
+                        more,
+                        missing,
                     });
                 }
             }
@@ -1966,6 +2392,7 @@ impl Engine {
         if let Some(c) = self.chats.get_mut(&chat) {
             c.authors.remove(id);
         }
+        self.withdraw(chat, id);
         self.forget_history(chat, id);
         self.discard_received(chat, id);
         self.emit(Event::MessageDeleted {
@@ -1986,14 +2413,7 @@ impl Engine {
         for tag in tags {
             if !ok {
                 // The emojis differ: someone is in the middle. End with this peer at once.
-                if let Some(bye) = self
-                    .chats
-                    .get_mut(&chat)
-                    .and_then(|c| c.peers.get_mut(&tag))
-                    .and_then(|p| p.session.close())
-                {
-                    self.send_frame(chat, &tag, lane::CTRL, bye);
-                }
+                self.say_goodbye(chat, &tag);
                 let group = self.chats.get(&chat).is_some_and(|c| c.group);
                 if group {
                     self.drop_peer(chat, &tag, false);
@@ -2024,6 +2444,7 @@ impl Engine {
             return;
         }
         c.locked = locked;
+        c.lock_ours = locked;
         self.broadcast_app(chat, lane::CTRL, &json!({"t": "lock", "locked": locked}));
         self.emit(Event::Locked { chat, locked });
         if locked {
@@ -2081,66 +2502,185 @@ impl Engine {
         if c.ended {
             bail!("the conversation ended");
         }
-        let mut f = std::fs::File::open(&path)?;
-        let size = f.metadata()?.len();
-        if size > proto::MAX_FILE {
-            bail!("files are limited to 4 GB");
-        }
-        let mut h = Sha256::new();
-        let mut buf = vec![0u8; 1 << 16];
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            h.update(&buf[..n]);
-        }
+        let (ts, ttl) = (now_ms(), c.ttl.unwrap_or(self.cfg.ttl));
+        let (_, offer, _) = self.announce(chat, ts, ttl, HashedFile::read(path, rel)?);
+        self.broadcast_app(chat, lane::CHAT, &offer);
+        Ok(())
+    }
+
+    /// Keeps a file of ours to send, and says it is offered: its id, the offer, and its end.
+    fn announce(&mut self, chat: ChatId, ts: u64, ttl: u64, f: HashedFile) -> (String, Value, Option<u64>) {
         let id = new_id();
-        let rel = rel.filter(|r| hush_core::drop::valid_path(r));
-        let name = match &rel {
-            Some(r) => r.rsplit('/').next().unwrap_or(r).to_string(),
-            None => path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string(),
-        };
-        let mime = guess_mime(&name);
-        let ts = now_ms();
-        let mut offer = json!({"t": "file", "id": id, "ts": ts, "name": name, "size": size, "mime": mime, "sha256": hex::encode(h.finalize())});
-        if let Some(r) = rel.filter(|r| r.contains('/')) {
+        let mut offer = json!({"t": "file", "id": id, "ts": ts, "name": f.name, "size": f.size, "mime": f.mime, "sha256": f.sha256});
+        if let Some(r) = &f.rel {
             offer["path"] = json!(r);
         }
-        let ttl = c.ttl.unwrap_or(self.cfg.ttl);
-        let expires_at = (ttl > 0).then(|| {
+        let expires_at = (ttl > 0).then(|| ts + ttl * 1000);
+        if ttl > 0 {
             offer["ttl"] = json!(ttl);
-            ts + ttl * 1000
-        });
+        }
         if let Some(c) = self.chats.get_mut(&chat) {
-            let rel = offer["path"].as_str().map_or_else(|| name.clone(), str::to_string);
-            c.outgoing.insert(id.clone(), OutFile { path, size, rel });
+            let out = OutFile {
+                path: f.path,
+                size: f.size,
+                rel: f.rel.unwrap_or_else(|| f.name.clone()),
+                expires_at,
+            };
+            c.outgoing.insert(id.clone(), out);
             c.authors.insert(id.clone(), None);
         }
-        self.broadcast_app(chat, lane::CHAT, &offer);
         self.emit(Event::FileOffered {
             chat,
             peer: None,
-            id,
-            name,
-            size,
-            mime: mime.to_string(),
+            id: id.clone(),
+            name: f.name,
+            size: f.size,
+            mime: f.mime.to_string(),
             expires_at,
         });
-        Ok(())
+        (id, offer, expires_at)
+    }
+
+    /// The files of `Cmd::ShareFiles` are hashed. They are offered from the next tick on.
+    fn share_files(&mut self, chat: ChatId, ts: u64, ttl: u64, files: Vec<Result<HashedFile>>) {
+        let Some(c) = self.chats.get_mut(&chat).filter(|c| !c.ended) else {
+            return;
+        };
+        c.hashing -= 1;
+        let late = ttl > 0 && ts + ttl * 1000 <= now_ms();
+        let (mut offered, mut failed) = (0, 0);
+        for f in files {
+            let f = f.and_then(|f| {
+                if late {
+                    let name = f.rel.unwrap_or(f.name);
+                    bail!("{name}: its timer ran out before it was ready");
+                }
+                Ok(f)
+            });
+            match f {
+                Ok(f) => {
+                    offered += 1;
+                    let (id, offer, expires_at) = self.announce(chat, ts, ttl, f);
+                    let c = self.chats.get_mut(&chat).expect("checked");
+                    c.shared.push(SharedFile {
+                        id,
+                        seq: c.shared_total,
+                        offer,
+                        expires_at,
+                    });
+                    c.shared_total += 1;
+                }
+                Err(e) => {
+                    failed += 1;
+                    self.emit(Event::Notice {
+                        chat,
+                        notice: Notice::CannotSend {
+                            reason: format!("{e:#}"),
+                        },
+                    });
+                }
+            }
+        }
+        // Out of time is not missing: those who come later are not told of such files either.
+        if !late {
+            self.chats.get_mut(&chat).expect("checked").unread += failed;
+        }
+        self.emit(Event::Shared {
+            chat,
+            files: offered,
+            failed,
+        });
+    }
+
+    /// Stops offering and sending a file of ours. Whoever asked for it is told, and no copy of it
+    /// stays on a server.
+    fn withdraw(&mut self, chat: ChatId, id: &str) {
+        let Some(c) = self.chats.get_mut(&chat) else { return };
+        c.outgoing.remove(id);
+        c.shared.retain(|s| s.id != id);
+        let copy = c.dropped.remove(id);
+        let mut waiting = c.dropping.remove(id).unwrap_or_default();
+        for (tag, p) in &mut c.peers {
+            if p.uploads.iter().any(|u| u.id == id) {
+                p.uploads.retain(|u| u.id != id);
+                waiting.push(*tag);
+            }
+        }
+        if let Some(copy) = copy {
+            self.delete_copy(copy);
+        }
+        for tag in waiting {
+            self.cancel_upload(chat, &tag, id);
+        }
+    }
+
+    fn withdraw_expired(&mut self, chat: ChatId, now: u64) {
+        let Some(c) = self.chats.get(&chat).filter(|c| !c.ended) else {
+            return;
+        };
+        let over = |f: &OutFile| f.expires_at.is_some_and(|at| at <= now);
+        let expired: Vec<String> = c
+            .outgoing
+            .iter()
+            .filter(|(_, f)| over(f))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.withdraw(chat, &id);
+        }
+    }
+
+    /// Offers the shared files to the peers that were not offered them yet. A peer is in the chat
+    /// only once its handshake is over, so after the approval in a room that asks for one. In a room
+    /// it is also told whether more files are to come: it could not tell the end of a folder from a
+    /// slow sender.
+    fn offer_shared(&mut self, chat: ChatId, now: u64) {
+        let Some(c) = self.chats.get_mut(&chat).filter(|c| !c.ended) else {
+            return;
+        };
+        let (room, reading) = (c.is_room(), c.hashing > 0);
+        let mut out = Vec::new();
+        for (tag, p) in &mut c.peers {
+            // While connecting, frames wait in a short queue: a folder would not fit in it. A path
+            // may also open on the other side a moment after ours, which loses what goes first.
+            let settled = p.path != PathKind::Connecting && p.path_since.elapsed() >= PATH_SETTLES;
+            if !settled {
+                continue;
+            }
+            let due = due_offers(&c.shared, &mut p.shared_seen, c.shared_total, now);
+            if room && (reading || !due.is_empty()) && p.told_more != Some(true) {
+                p.told_more = Some(true);
+                out.push((*tag, proto::shared(true, 0)));
+            }
+            out.extend(due.into_iter().map(|offer| (*tag, offer)));
+            if room && !reading && p.told_more == Some(true) {
+                p.told_more = Some(false);
+                out.push((*tag, proto::shared(false, c.unread)));
+            }
+        }
+        for (tag, message) in out {
+            self.send_app(chat, &tag, lane::CHAT, message);
+        }
     }
 
     fn start_upload(&mut self, chat: ChatId, tag: &PeerTag, id: &str) {
         let Some(c) = self.chats.get(&chat) else { return };
-        let Some(out) = c.outgoing.get(id) else { return };
+        let Some(out) = c.outgoing.get(id) else {
+            self.cancel_upload(chat, tag, id);
+            return;
+        };
         let Some(p) = c.peers.get(tag) else { return };
-        // One upload of a file per peer, a few at once, and only on a path that carries files:
-        // asking again and again must not open the file again and again.
-        let carries = p.rtc_open || p.local.is_some_and(|l| self.links.contains_key(&l));
-        if !carries || p.uploads.len() >= MAX_UPLOADS || p.uploads.iter().any(|u| u.id == id) {
+        // One upload of a file per peer, and a few at once: asking again and again must not open the
+        // file again and again. A path may open on their side a moment before ours.
+        if p.uploads.iter().any(|u| u.id == id) {
             return;
         }
-        let Ok(file) = std::fs::File::open(&out.path) else {
+        let path = p.rtc.is_some() || p.local.is_some_and(|l| self.links.contains_key(&l));
+        let file = (path && p.uploads.len() < MAX_UPLOADS)
+            .then(|| std::fs::File::open(&out.path).ok())
+            .flatten();
+        let Some(file) = file else {
+            self.cancel_upload(chat, tag, id);
             return;
         };
         let size = out.size;
@@ -2154,6 +2694,12 @@ impl Engine {
             });
         }
         self.pump(chat, tag);
+    }
+
+    /// Tells a peer that a file it asked for will not come (moved, cut short, withdrawn), or that we
+    /// no longer want one of theirs.
+    fn cancel_upload(&mut self, chat: ChatId, tag: &PeerTag, id: &str) {
+        self.send_app(chat, tag, lane::CHAT, json!({"t": "file-cancel", "id": id}));
     }
 
     /// Sends file chunks while the path has room.
@@ -2187,12 +2733,19 @@ impl Engine {
             }
             let mut buf = vec![0u8; proto::CHUNK_SIZE.min((up.size - up.sent) as usize)];
             if up.file.read_exact(&mut buf).is_err() {
-                p.uploads.remove(0);
+                let id = p.uploads.remove(0).id;
+                self.cancel_upload(chat, tag, &id);
                 continue;
             }
             let c = proto::chunk(&up.id, up.index, &buf);
             up.index += 1;
             up.sent += buf.len() as u64;
+            // In turns: a small file does not wait for a large one, nor pass for a stuck one.
+            if up.sent == up.size {
+                p.uploads.remove(0);
+            } else {
+                p.uploads.rotate_left(1);
+            }
             let Ok(frame) = p.session.seal(lane::FILE, &c) else {
                 break;
             };
@@ -2208,7 +2761,61 @@ impl Engine {
         }
     }
 
-    fn fail_wanted(&mut self, chat: ChatId, tag: &PeerTag) {
+    /// Gives up a file we asked for, and half of it with it. It can be asked for again.
+    fn fail_download(&mut self, chat: ChatId, tag: &PeerTag, id: &str, reason: &str) {
+        let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) else {
+            return;
+        };
+        if !p.forget_request(id) {
+            return;
+        }
+        self.emit(Event::FileFailed {
+            chat,
+            id: id.to_string(),
+            reason: reason.into(),
+        });
+    }
+
+    /// The same, when the sender does not know yet.
+    fn give_up(&mut self, chat: ChatId, tag: &PeerTag, id: &str, reason: &str) {
+        self.cancel_upload(chat, tag, id);
+        self.fail_download(chat, tag, id, reason);
+    }
+
+    /// Gives up what a peer no longer sends: a request, a refusal or a piece of a file can be lost.
+    fn give_up_stalled(&mut self, chat: ChatId, tag: &PeerTag) {
+        let Some(p) = self.chats.get(&chat).and_then(|c| c.peers.get(tag)) else {
+            return;
+        };
+        let mut stuck: Vec<String> = Vec::new();
+        if p.piece.elapsed() >= STALLED {
+            stuck.extend(p.downloads.keys().cloned());
+        }
+        let late = |w: &DropWait| w.until.is_some_and(|t| t <= Instant::now());
+        stuck.extend(p.drop_wait.iter().filter(|(_, w)| late(w)).map(|(id, _)| id.clone()));
+        for id in stuck {
+            self.give_up(chat, tag, &id, "the sender stopped sending");
+        }
+    }
+
+    /// The path that carried files is gone: nothing will finish what was under way, either way.
+    fn stop_files(&mut self, chat: ChatId, tag: &PeerTag) {
+        let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) else {
+            return;
+        };
+        p.in_flight = 0;
+        let sending = std::mem::take(&mut p.uploads);
+        let coming: Vec<String> = p.downloads.keys().cloned().collect();
+        for up in sending {
+            self.cancel_upload(chat, tag, &up.id);
+        }
+        for id in coming {
+            self.give_up(chat, tag, &id, "the direct connection was lost");
+        }
+    }
+
+    /// No path carries files after all: what waited for one is asked as sealed copies.
+    fn ask_wanted_sealed(&mut self, chat: ChatId, tag: &PeerTag) {
         let wanted = self
             .chats
             .get_mut(&chat)
@@ -2233,9 +2840,16 @@ impl Engine {
         let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) else {
             return;
         };
-        let Some(meta) = p.offers.remove(id) else { return };
+        let Some(meta) = p.offers.get(id).cloned() else { return };
         let size = meta.size;
-        p.drop_wait.insert(id.to_string(), meta);
+        let wait = DropWait {
+            meta,
+            attempt: self.next_attempt,
+            until: Some(Instant::now() + STALLED + Duration::from_secs(size / SEALING_RATE)),
+            stop: None,
+        };
+        self.next_attempt += 1;
+        p.drop_wait.insert(id.to_string(), wait);
         self.send_app(chat, tag, lane::CHAT, json!({"t": "file-drop-req", "id": id}));
         self.emit(Event::FileProgress {
             chat,
@@ -2250,11 +2864,11 @@ impl Engine {
     fn on_drop_req(&mut self, chat: ChatId, tag: &PeerTag, id: &str) {
         let servers = self.cfg.blossom.clone();
         let Some(c) = self.chats.get_mut(&chat) else { return };
-        let Some(out) = c.outgoing.get(id) else { return };
-        if servers.is_empty() {
-            self.send_app(chat, tag, lane::CHAT, json!({"t": "file-cancel", "id": id}));
+        let sealable = |id: &str| !servers.is_empty() && c.shared.iter().all(|s| s.id != id);
+        let Some(out) = c.outgoing.get(id).filter(|_| sealable(id)) else {
+            self.cancel_upload(chat, tag, id);
             return;
-        }
+        };
         if let Some(copy) = c.dropped.get(id).cloned() {
             self.send_drop(chat, tag, id, &copy);
             return;
@@ -2305,12 +2919,15 @@ impl Engine {
             return;
         };
         let waiting = c.dropping.remove(id).unwrap_or_default();
+        if c.ended || !c.outgoing.contains_key(id) {
+            // Withdrawn while it was being sealed: whoever waited knows.
+            if let Ok(copy) = result {
+                self.delete_copy(copy);
+            }
+            return;
+        }
         match result {
             Ok(copy) => {
-                if c.ended {
-                    self.delete_copy(copy);
-                    return;
-                }
                 c.dropped.insert(id.to_string(), copy.clone());
                 for tag in waiting {
                     self.send_drop(chat, &tag, id, &copy);
@@ -2318,7 +2935,7 @@ impl Engine {
             }
             Err(e) => {
                 for tag in waiting {
-                    self.send_app(chat, &tag, lane::CHAT, json!({"t": "file-cancel", "id": id}));
+                    self.cancel_upload(chat, &tag, id);
                 }
                 self.emit(Event::Notice {
                     chat,
@@ -2341,7 +2958,8 @@ impl Engine {
         let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) else {
             return;
         };
-        let Some(meta) = p.drop_wait.get(&d.id).cloned() else {
+        // Once per request: a second answer would fetch it twice.
+        let Some(wait) = p.drop_wait.get_mut(&d.id).filter(|w| w.until.is_some()) else {
             return;
         };
         // Only from servers we chose ourselves: a peer must not make us contact a server of its
@@ -2354,16 +2972,14 @@ impl Engine {
             .cloned()
             .collect();
         if servers.is_empty() {
-            if let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) {
-                p.drop_wait.remove(&d.id);
-            }
-            self.emit(Event::FileFailed {
-                chat,
-                id: d.id,
-                reason: "the sender's file servers are not among yours".into(),
-            });
+            let reason = "the sender's file servers are not among yours";
+            self.fail_download(chat, tag, &d.id, reason);
             return;
         }
+        let (stop, stopped) = oneshot::channel();
+        wait.until = None;
+        wait.stop = Some(stop);
+        let (meta, attempt) = (wait.meta.clone(), wait.attempt);
         let d = FileDrop {
             locator: Locator::new(d.locator.header, servers).expect("a subset of valid hosts"),
             ..d
@@ -2391,7 +3007,19 @@ impl Engine {
                         total,
                     });
                 });
-                let saved = drops::download(&opened, &d.locator, &http, &out_dir, progress).await?;
+                let stopped = async {
+                    // Dropped with a peer that left: what it sealed can still be fetched.
+                    if stopped.await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                let saved = tokio::select! {
+                    saved = drops::download(&opened, &d.locator, &http, &out_dir, progress) => saved?,
+                    () = stopped => {
+                        drops::discard(&out_dir, &d.locator);
+                        bail!("no longer wanted");
+                    }
+                };
                 let saved = saved.into_iter().next().ok_or_else(|| anyhow!("nothing saved"))?;
                 // Saved under the name that was offered, in its folder.
                 let (dir, name) = drops::folder_for(&out_dir, &rel)?;
@@ -2408,13 +3036,36 @@ impl Engine {
                 Ok(path)
             }
             .await;
-            let _ = tx.send(Internal::Fetched { chat, tag, id, result });
+            let _ = tx.send(Internal::Fetched {
+                chat,
+                tag,
+                id,
+                attempt,
+                result,
+            });
         });
     }
 
-    fn fetched(&mut self, chat: ChatId, tag: &PeerTag, id: &str, result: Result<PathBuf>) {
-        if let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) {
-            p.drop_wait.remove(id);
+    fn fetched(&mut self, chat: ChatId, tag: &PeerTag, id: &str, attempt: u64, result: Result<PathBuf>) {
+        let wanted = match self.chats.get_mut(&chat).filter(|c| !c.ended) {
+            Some(c) => c.peers.get_mut(tag).is_none_or(|p| {
+                let wanted = p.drop_wait.get(id).is_some_and(|w| w.attempt == attempt);
+                if wanted {
+                    p.drop_wait.remove(id);
+                    if result.is_ok() {
+                        p.offers.remove(id);
+                    }
+                }
+                wanted
+            }),
+            None => !self.cfg.discard_files,
+        };
+        if !wanted {
+            // Withdrawn or given up since, or no conversation to keep it for.
+            if let Ok(path) = result {
+                let _ = std::fs::remove_file(path);
+            }
+            return;
         }
         match result {
             Ok(path) => {
@@ -2450,81 +3101,78 @@ impl Engine {
     }
 
     fn request_file(&mut self, chat: ChatId, id: &str) {
-        let tags: Vec<PeerTag> = self
-            .chats
-            .get(&chat)
-            .map(|c| c.peers.keys().copied().collect())
-            .unwrap_or_default();
-        for tag in tags {
-            let local_ok = self
-                .chats
-                .get(&chat)
-                .and_then(|c| c.peers.get(&tag))
-                .and_then(|p| p.local)
-                .is_some_and(|l| self.links.contains_key(&l));
-            let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(&tag)) else {
-                continue;
-            };
-            if !p.offers.contains_key(id) {
-                continue;
-            }
-            if !local_ok && !p.rtc_open {
-                if p.relayed && !self.cfg.blossom.is_empty() {
-                    self.ask_drop(chat, &tag, id);
-                } else if p.relayed {
-                    self.emit(Event::Notice {
-                        chat,
-                        notice: Notice::FilesNeedDirect,
-                    });
-                    self.emit(Event::FileFailed {
-                        chat,
-                        id: id.to_string(),
-                        reason: "files need a direct connection".into(),
-                    });
-                } else if !p.wanted.iter().any(|w| w == id) {
-                    p.wanted.push(id.to_string());
-                }
-                return;
-            }
-            let Some(meta) = p.offers.remove(id) else { continue };
-            let size = meta.size;
-            p.downloads.insert(
-                id.to_string(),
-                Download {
-                    meta,
-                    got: 0,
-                    next: 0,
-                    hasher: Sha256::new(),
-                    file: None,
-                },
-            );
-            if size == 0 {
-                self.finish_download(chat, &tag, id);
+        let Some(c) = self.chats.get_mut(&chat) else { return };
+        let Some((tag, p)) = c.peers.iter_mut().find(|(_, p)| p.offers.contains_key(id)) else {
+            return;
+        };
+        let tag = *tag;
+        if p.wanted.iter().any(|w| w == id) || p.downloads.contains_key(id) || p.drop_wait.contains_key(id) {
+            return;
+        }
+        let local_ok = p.local.is_some_and(|l| self.links.contains_key(&l));
+        if !local_ok && !p.rtc_open {
+            if p.relayed && !self.cfg.blossom.is_empty() {
+                self.ask_drop(chat, &tag, id);
+            } else if p.relayed {
+                self.emit(Event::Notice {
+                    chat,
+                    notice: Notice::FilesNeedDirect,
+                });
+                self.emit(Event::FileFailed {
+                    chat,
+                    id: id.to_string(),
+                    reason: "files need a direct connection".into(),
+                });
             } else {
-                self.send_app(chat, &tag, lane::CHAT, json!({"t": "file-get", "id": id}));
+                p.wanted.push(id.to_string());
             }
             return;
+        }
+        if p.downloads.len() >= MAX_DOWNLOADS {
+            p.wanted.push(id.to_string());
+            return;
+        }
+        if p.downloads.is_empty() {
+            p.piece = Instant::now();
+        }
+        let meta = p.offers[id].clone();
+        let size = meta.size;
+        p.downloads.insert(id.to_string(), Download::new(meta));
+        if size == 0 {
+            self.finish_download(chat, &tag, id);
+        } else {
+            self.send_app(chat, &tag, lane::CHAT, json!({"t": "file-get", "id": id}));
+        }
+    }
+
+    /// Asks for the files that wait for others to be there.
+    fn next_wanted(&mut self, chat: ChatId, tag: &PeerTag) {
+        let peer = |e: &mut Self| -> Option<String> {
+            let p = e.chats.get_mut(&chat)?.peers.get_mut(tag)?;
+            let ready = p.path != PathKind::Connecting && p.downloads.len() < MAX_DOWNLOADS;
+            (ready && !p.wanted.is_empty()).then(|| p.wanted.remove(0))
+        };
+        // Each one goes through at most once: without a path after all, it waits again.
+        let waiting = self
+            .chats
+            .get(&chat)
+            .and_then(|c| c.peers.get(tag))
+            .map_or(0, |p| p.wanted.len());
+        for _ in 0..waiting {
+            let Some(id) = peer(self) else { break };
+            self.request_file(chat, &id);
         }
     }
 
     fn cancel_file(&mut self, chat: ChatId, id: &str) {
-        let tags: Vec<PeerTag> = self
-            .chats
-            .get(&chat)
-            .map(|c| c.peers.keys().copied().collect())
-            .unwrap_or_default();
-        for tag in tags {
-            let dl = self
-                .chats
-                .get_mut(&chat)
-                .and_then(|c| c.peers.get_mut(&tag))
-                .and_then(|p| p.downloads.remove(id));
-            if let Some(dl) = dl {
-                if let Some((_, path)) = dl.file {
-                    let _ = std::fs::remove_file(path);
-                }
-                self.send_app(chat, &tag, lane::CHAT, json!({"t": "file-cancel", "id": id}));
-            }
+        let Some(c) = self.chats.get_mut(&chat) else { return };
+        let asked: Vec<PeerTag> = c
+            .peers
+            .iter_mut()
+            .filter_map(|(tag, p)| p.forget_request(id).then_some(*tag))
+            .collect();
+        for tag in asked {
+            self.cancel_upload(chat, &tag, id);
         }
     }
 
@@ -2537,53 +3185,28 @@ impl Engine {
             return;
         };
         let Some(dl) = p.downloads.get_mut(&id) else { return };
-        if index != dl.next || dl.got + body.len() as u64 > dl.meta.size {
-            if let Some(dl) = p.downloads.remove(&id)
-                && let Some((_, path)) = dl.file
-            {
-                let _ = std::fs::remove_file(path);
-            }
-            self.emit(Event::FileFailed {
-                chat,
-                id,
-                reason: "chunks out of order".into(),
-            });
+        // A file asked for again, after we gave it up: pieces sent for the first request can still
+        // come, before those of the second.
+        if index > 0 && dl.next == 0 {
             return;
         }
-        if dl.file.is_none() {
-            match save_target(&out_dir, &dl.meta) {
-                Ok(x) => dl.file = Some(x),
-                Err(e) => {
-                    p.downloads.remove(&id);
-                    self.emit(Event::FileFailed {
-                        chat,
-                        id,
-                        reason: e.to_string(),
-                    });
-                    return;
-                }
-            }
+        if index == 0 && dl.next > 0 {
+            let again = Download::new(dl.meta.clone());
+            std::mem::replace(dl, again).discard();
         }
-        if let Some((f, _)) = dl.file.as_mut()
-            && let Err(e) = f.write_all(body)
-        {
-            // A full disk: the file would be saved truncated.
-            if let Some(dl) = p.downloads.remove(&id)
-                && let Some((_, path)) = dl.file
-            {
-                let _ = std::fs::remove_file(path);
-            }
-            self.emit(Event::FileFailed {
-                chat,
-                id,
-                reason: e.to_string(),
-            });
+        let written = if index != dl.next || dl.got + body.len() as u64 > dl.meta.size {
+            Err("chunks out of order".to_string())
+        } else {
+            dl.write(&out_dir, body).map_err(|e| e.to_string())
+        };
+        if let Err(reason) = written {
+            self.give_up(chat, tag, &id, &reason);
             return;
         }
-        dl.hasher.update(body);
-        dl.got += body.len() as u64;
-        dl.next += 1;
         let (done, total) = (dl.got, dl.meta.size);
+        if !body.is_empty() {
+            p.piece = Instant::now();
+        }
         self.emit(Event::FileProgress {
             chat,
             id: id.clone(),
@@ -2592,6 +3215,7 @@ impl Engine {
         });
         if done == total {
             self.finish_download(chat, tag, &id);
+            self.next_wanted(chat, tag);
         }
     }
 
@@ -2623,6 +3247,9 @@ impl Engine {
         if hex::encode(dl.hasher.finalize()) == dl.meta.sha256 {
             if let Some(c) = self.chats.get_mut(&chat) {
                 c.received.insert(id.to_string(), path.clone());
+                if let Some(p) = c.peers.get_mut(tag) {
+                    p.offers.remove(id);
+                }
             }
             self.send_app(chat, tag, lane::CHAT, json!({"t": "file-end", "id": id}));
             self.emit(Event::FileSaved {
@@ -2811,7 +3438,7 @@ impl Engine {
                 }
                 let creator = c.link.as_ref().is_some_and(|l| l.creator);
                 let open = if c.group {
-                    !c.locked && c.peers.len() < MAX_GROUP - 1
+                    !c.locked && !c.full()
                 } else {
                     c.peers.is_empty()
                 };
@@ -2863,4 +3490,19 @@ fn discard_partial(p: &Peer) {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// The offers a peer that saw the first `seen` shared files is still to get, and notes that it has
+/// them: each goes once. `shared` holds nothing that expired.
+fn due_offers(shared: &[SharedFile], seen: &mut usize, total: usize, now: u64) -> Vec<Value> {
+    let from = std::mem::replace(seen, total);
+    let due = shared.iter().filter(|s| s.seq >= from);
+    due.map(|s| {
+        let mut offer = s.offer.clone();
+        if let Some(at) = s.expires_at {
+            offer["ttl"] = json!((at - now).div_ceil(1000));
+        }
+        offer
+    })
+    .collect()
 }

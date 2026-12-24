@@ -11,12 +11,15 @@
 //! Anything on the channel may come from a stranger: what it can make us keep is bounded, and
 //! nothing that costs us (a connection, our addresses in an HS2) happens before the approval.
 
+use std::collections::VecDeque;
+
 use hush_core::kdf::sha256;
 use hush_core::pow;
 use hush_core::room::{Room, check_passphrase, here_passphrase, knock, knock_challenge, split_knock};
 
 use super::*;
 use crate::api::RoomError;
+use crate::proto::Hello;
 
 const LOOKUP_EVERY: Duration = Duration::from_secs(2);
 const LOOKUP_TRIES: u32 = 3;
@@ -28,6 +31,14 @@ const KNOCK_KEPT: Duration = Duration::from_secs(30);
 /// Decisions remembered, and for how long. The oldest go first, whoever they come from.
 const MAX_DECISIONS: usize = 64;
 const DECISION_KEPT: Duration = Duration::from_secs(5 * 60);
+/// Knocks that find the list full are signalled at most this often.
+const FULL_EVERY: Duration = Duration::from_secs(5 * 60);
+/// With a passphrase, an HS1 is good for this long (it says when it was made), and those that led to
+/// a session are remembered for longer than that. Its guest makes a new one in time.
+const HS1_AGE_MS: u64 = 10 * 60_000;
+pub(super) const ASK_AFRESH: Duration = Duration::from_secs(5 * 60);
+const MAX_USED: usize = 1024;
+const USED_KEPT: Duration = Duration::from_secs(20 * 60);
 /// A refused guest still knocking missed our TAKEN: it is told again, at most this often.
 const TAKEN_EVERY: Duration = Duration::from_secs(5);
 /// Once in, a guest still asks this many times, for the members who missed it.
@@ -43,6 +54,8 @@ struct Knock {
     from: PeerTag,
     hs1: Vec<u8>,
     last: Instant,
+    /// A member, or someone else who waits, goes by that name.
+    same_name: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +77,7 @@ enum By {
 struct Decision {
     digest: Digest,
     verdict: Verdict,
+    decided: Instant,
     until: Instant,
     /// The tag it holds for, once its knock came.
     tag: Option<PeerTag>,
@@ -76,6 +90,8 @@ struct Decision {
 #[derive(Debug, PartialEq, Eq)]
 enum Heard {
     Ignore,
+    /// Never seen, and too many others wait already.
+    Full,
     /// Never seen, or admitted before it reached us: check it.
     New,
     Admitted,
@@ -100,17 +116,20 @@ pub(super) struct RoomState {
     /// Our knock, and the day its proof of work is for.
     stamped: Option<(u32, Vec<u8>)>,
     stamping: bool,
+    /// When our present HS1 was made.
+    pub asked_at: Instant,
     last_here: Option<Instant>,
     /// Oldest first.
     knocks: Vec<Knock>,
     decisions: Vec<Decision>,
-    /// Connections we closed whose `Closed` is still to come, by tag. A room meets the same tag
-    /// again: the end of the old connection must not pass for the new one's.
-    closing: HashMap<PeerTag, u32>,
+    /// With a passphrase: the HS1s that led to a session, oldest first.
+    used: VecDeque<(Digest, Instant)>,
+    /// When we last said that knocks are dropped.
+    told_full: Option<Instant>,
 }
 
 impl RoomState {
-    fn new(room: Room) -> Self {
+    pub fn new(room: Room) -> Self {
         Self {
             passphrase: room.passphrase(),
             room,
@@ -118,10 +137,12 @@ impl RoomState {
             rounds: 0,
             stamped: None,
             stamping: false,
+            asked_at: Instant::now(),
             last_here: None,
             knocks: Vec::new(),
             decisions: Vec::new(),
-            closing: HashMap::new(),
+            used: VecDeque::new(),
+            told_full: None,
         }
     }
 
@@ -144,8 +165,11 @@ impl RoomState {
         Round::Ask
     }
 
-    pub fn closing(&mut self, tag: PeerTag) {
-        *self.closing.entry(tag).or_default() += 1;
+    /// Whether an HS1 that opened is from who sent it, and recent enough to be answered without
+    /// asking anyone. The channel is public: anyone can record one, and send it again.
+    pub fn accepts(&self, hello: &Hello, from: &PeerTag, now_ms: u64) -> bool {
+        let recent = |at: u64| at.abs_diff(now_ms) <= HS1_AGE_MS;
+        hello.tag == Some(*from) && (!self.passphrase || hello.at.is_some_and(recent))
     }
 
     /// Whether to answer a LOOKUP now.
@@ -169,6 +193,7 @@ impl RoomState {
         self.decisions.push(Decision {
             digest,
             verdict,
+            decided: now,
             until: now + DECISION_KEPT,
             tag,
             by,
@@ -176,16 +201,45 @@ impl RoomState {
         });
     }
 
-    /// This HS1 led to a session. Whoever admitted it stays the one who did.
+    /// This HS1 led to a session: it is remembered from now on. Whoever admitted it stays the one
+    /// who did, when they did.
     fn spend(&mut self, digest: Digest, from: PeerTag, now: Instant) {
-        let by = self.decision(&digest, now).map_or(By::Peer(None), |d| d.by.clone());
-        self.decide(digest, Verdict::Entered, Some(from), by, now);
+        if self.passphrase {
+            if self.used.len() >= MAX_USED {
+                self.used.pop_front();
+            }
+            self.used.push_back((digest, now));
+            return;
+        }
+        match self.decision(&digest, now) {
+            Some(d) => {
+                d.verdict = Verdict::Entered;
+                d.tag = Some(from);
+                d.until = now + DECISION_KEPT;
+            }
+            None => self.decide(digest, Verdict::Entered, Some(from), By::Peer(None), now),
+        }
     }
 
-    /// Those our own user let in, spent or not.
+    fn is_used(&self, digest: &Digest, now: Instant) -> bool {
+        self.used.iter().any(|(d, at)| d == digest && now - *at < USED_KEPT)
+    }
+
+    /// Those our own user let in lately, spent or not.
     fn let_in_by_us(&self, now: Instant) -> Vec<Digest> {
-        let ours = |d: &&Decision| d.by == By::Us && d.verdict != Verdict::Refuse && d.until > now;
+        let ours = |d: &&Decision| {
+            d.by == By::Us && d.verdict != Verdict::Refuse && now.saturating_duration_since(d.decided) < DECISION_KEPT
+        };
         self.decisions.iter().filter(ours).map(|d| d.digest).collect()
+    }
+
+    /// Whether to say now that knocks are dropped.
+    fn may_say_full(&mut self, now: Instant) -> bool {
+        let may = self.told_full.is_none_or(|t| now - t >= FULL_EVERY);
+        if may {
+            self.told_full = Some(now);
+        }
+        may
     }
 
     /// The cheapest checks go first: a stranger can send any number of knocks.
@@ -198,8 +252,12 @@ impl RoomState {
         }
         let full = self.knocks.len() >= MAX_KNOCKS;
         let Some(d) = self.decision(digest, now) else {
-            return if full { Heard::Ignore } else { Heard::New };
+            return if full { Heard::Full } else { Heard::New };
         };
+        if d.verdict == Verdict::Refuse {
+            // As long as it is sent, or the refused guest would be back every five minutes.
+            d.until = now + DECISION_KEPT;
+        }
         match (d.verdict, d.tag) {
             (Verdict::Admit, None) => Heard::New,
             (Verdict::Admit, Some(tag)) if tag == *from => Heard::Admitted,
@@ -219,6 +277,8 @@ impl RoomState {
     /// Forgets old decisions, and the knocks of guests gone silent, which it returns.
     fn sweep(&mut self, now: Instant) -> Vec<Digest> {
         self.decisions.retain(|d| d.until > now);
+        self.used
+            .retain(|(_, at)| now.saturating_duration_since(*at) < USED_KEPT);
         let silent = |k: &Knock| now.saturating_duration_since(k.last) > KNOCK_KEPT;
         let gone = self.knocks.iter().filter(|k| silent(k)).map(|k| k.digest).collect();
         self.knocks.retain(|k| !silent(k));
@@ -290,7 +350,7 @@ impl Engine {
     }
 
     pub(super) fn join_room(&mut self, input: &str, passphrase: Option<String>, reply: Reply<ChatId>) {
-        let mut pass = passphrase.filter(|p| !p.is_empty());
+        let pass = passphrase.filter(|p| !p.is_empty());
         let link = Room::parse(input);
         let goal = Goal::Join {
             by_link: link.is_ok(),
@@ -300,8 +360,10 @@ impl Engine {
             if room.passphrase() && pass.is_none() {
                 return goal.fail(RoomError::PassphraseNeeded.into());
             }
-            if !room.passphrase() {
-                pass = None;
+            // Whoever types one expects it to be asked: a link that lost its `.p` must not take
+            // them to the door of another room.
+            if !room.passphrase() && pass.is_some() {
+                return goal.fail(RoomError::PassphraseUnused.into());
             }
         }
         match link.or_else(|_| Room::new(input, pass.is_some())) {
@@ -504,6 +566,7 @@ impl Engine {
             });
         }
         if let Some((_, body)) = &r.stamped {
+            l.last_hs1 = Instant::now();
             self.rdv.send(l.channel, kind::KNOCK, body, None);
         }
     }
@@ -517,8 +580,10 @@ impl Engine {
             return;
         };
         r.stamping = false;
-        r.stamped = Some((day, knock(nonce, hs1)));
-        self.send_knock(chat);
+        // The first one is waited for. A new day's goes out when the next knock is due.
+        if r.stamped.replace((day, knock(nonce, hs1))).is_none() {
+            self.send_knock(chat);
+        }
     }
 
     // ── the channel ─────────────────────────────────────────────────────────
@@ -552,14 +617,14 @@ impl Engine {
                 }
             }
             // Alone, it asks for no approval. In a passphrase room, one is good for one session.
-            kind::HS1 => return !r.passphrase || r.decision(&sha256(&[&env.body]), now).is_some(),
+            kind::HS1 => return !r.passphrase || r.is_used(&sha256(&[&env.body]), now),
             _ => return false,
         }
         true
     }
 
     fn room_closed(c: &Chat) -> bool {
-        c.locked || c.peers.len() >= MAX_GROUP - 1
+        c.locked || c.full()
     }
 
     fn on_knock(&mut self, chat: ChatId, env: &Envelope) {
@@ -573,11 +638,12 @@ impl Engine {
         let Some(l) = c.link.as_mut() else { return };
         let Some(r) = l.room.as_mut() else { return };
         let (digest, now) = (sha256(&[hs1]), Instant::now());
-        match r.hear(&digest, &env.from, now) {
+        let heard = r.hear(&digest, &env.from, now);
+        match heard {
             Heard::Ignore => return,
             Heard::Admitted => return self.on_hs1(chat, env.from, hs1, None),
             Heard::TellAgain => return self.send_link(chat, kind::TAKEN, &[], env.from),
-            Heard::New => {}
+            Heard::New | Heard::Full => {}
         }
         let today = hush_core::utc_day(now_ms());
         let stamped = [today, today - 1]
@@ -586,10 +652,21 @@ impl Engine {
         if !stamped {
             return;
         }
+        if heard == Heard::Full {
+            if r.may_say_full(now) {
+                let notice = Notice::KnocksDropped;
+                self.emit(Event::Notice { chat, notice });
+            }
+            return;
+        }
         let Ok((_, payload)) = LinkCreatorPending::read_hs1(&l.keys, hs1) else {
             return;
         };
-        let name = proto::parse_hello(&payload).map(|h| h.name).unwrap_or_default();
+        let hello = proto::parse_hello(&payload).unwrap_or_default();
+        if !r.accepts(&hello, &env.from, now_ms()) {
+            return;
+        }
+        let name = hello.name;
         if let Some(d) = r.decision(&digest, now) {
             // Admitted by another member before we heard the knock.
             d.tag = Some(env.from);
@@ -610,13 +687,47 @@ impl Engine {
             from: env.from,
             hs1: hs1.to_vec(),
             last: now,
+            same_name: false,
         });
+        self.compare_names(chat);
+        let r = self.room_mut(chat).expect("checked");
+        let same_name = r.knocks.last().is_some_and(|k| k.same_name);
         self.emit(Event::Knock {
             chat,
             digest: hush_core::b64::encode(&digest),
-            same_name: self.unique_name(chat, &name, None) != name,
+            same_name,
             name,
         });
+    }
+
+    /// Marks the knocks under a name that a member or another knock has too: nothing tells which of
+    /// them is who they say. Who is told about already hears of a change.
+    fn compare_names(&mut self, chat: ChatId) {
+        let Some(c) = self.chats.get_mut(&chat) else { return };
+        let mut names: HashMap<String, usize> = HashMap::new();
+        for name in std::iter::once(&self.cfg.name).chain(c.peers.values().map(|p| &p.name)) {
+            *names.entry(name.to_lowercase()).or_default() += 1;
+        }
+        let Some(r) = c.link.as_mut().and_then(|l| l.room.as_mut()) else {
+            return;
+        };
+        for k in &r.knocks {
+            *names.entry(k.name.to_lowercase()).or_default() += 1;
+        }
+        let mut changed = Vec::new();
+        for k in &mut r.knocks {
+            let same = !k.name.is_empty() && names[&k.name.to_lowercase()] > 1;
+            if std::mem::replace(&mut k.same_name, same) != same {
+                changed.push((k.digest, same));
+            }
+        }
+        for (digest, same_name) in changed {
+            self.emit(Event::KnockSameName {
+                chat,
+                digest: hush_core::b64::encode(&digest),
+                same_name,
+            });
+        }
     }
 
     // ── deciding ────────────────────────────────────────────────────────────
@@ -724,30 +835,18 @@ impl Engine {
             && self.rdv.tag < *from
     }
 
-    pub(super) fn drop_answer(&mut self, chat: ChatId, from: &PeerTag) {
-        let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) else {
-            return;
-        };
+    /// Returns the HS1 it answered.
+    pub(super) fn drop_answer(&mut self, chat: ChatId, from: &PeerTag) -> Option<Vec<u8>> {
+        let l = self.chats.get_mut(&chat)?.link.as_mut()?;
         l.answered.remove(from);
-        let creating = l.creating.remove(from).map(|c| c.rtc);
-        let rtc = creating.or_else(|| l.awaiting.remove(from).and_then(|a| a.rtc));
+        let (rtc, hs1) = match l.creating.remove(from) {
+            Some(c) => (Some(c.rtc), c.hs1),
+            None => l.awaiting.remove(from).map(|a| (a.rtc, a.hs1))?,
+        };
         if let Some(rtc) = rtc {
-            if let Some(r) = &mut l.room {
-                r.closing(*from);
-            }
             let _ = rtc.send(RtcCmd::Close);
         }
-    }
-
-    /// Whether a connection that ended is one we had closed, not the peer's present one.
-    pub(super) fn closed_earlier(&mut self, chat: ChatId, tag: &PeerTag) -> bool {
-        let Some(r) = self.room_mut(chat) else { return false };
-        let Some(n) = r.closing.get_mut(tag) else { return false };
-        *n -= 1;
-        if *n == 0 {
-            r.closing.remove(tag);
-        }
-        true
+        Some(hs1)
     }
 
     /// The same HS1 opens nothing more: its guest sends it a few times once in, and anyone can.
@@ -784,9 +883,13 @@ impl Engine {
         let Some(l) = c.link.as_mut() else { return };
         let Some(r) = l.room.as_mut() else { return };
         let gone = r.sweep(Instant::now());
+        let knocks = !r.knocks.is_empty();
         let idle = c.peers.is_empty() && l.creating.is_empty() && l.awaiting.is_empty() && l.joining.is_empty();
         for digest in gone {
             self.knock_gone(chat, &digest);
+        }
+        if knocks {
+            self.compare_names(chat);
         }
         if idle {
             self.set_status(chat, ChatStatus::Waiting);
@@ -821,6 +924,7 @@ mod tests {
             from: GUEST,
             hs1: vec![],
             last: now,
+            same_name: false,
         });
     }
 
@@ -830,7 +934,7 @@ mod tests {
         for n in 0..MAX_KNOCKS {
             wait_for_answer(&mut r, n, t);
         }
-        assert_eq!(r.hear(&digest(99), &GUEST, t), Heard::Ignore, "full");
+        assert_eq!(r.hear(&digest(99), &GUEST, t), Heard::Full);
         // One of them still knocks, though the list is full: it stays, the others go. The same
         // knock under another tag does not count.
         let later = t + Duration::from_secs(20);
@@ -858,12 +962,13 @@ mod tests {
         assert_eq!(r.hear(&digest(4), &GUEST, t), Heard::Ignore);
         let last = t + DECISION_KEPT - Duration::from_secs(1);
         assert_eq!(r.hear(&digest(1), &GUEST, last), Heard::Admitted);
-        for n in 1..=4 {
+        assert_eq!(r.hear(&digest(4), &GUEST, last), Heard::Ignore);
+        for n in 1..=3 {
             let late = t + DECISION_KEPT;
             assert_eq!(r.hear(&digest(n), &GUEST, late), Heard::New, "asked again");
         }
         r.sweep(t + DECISION_KEPT);
-        assert!(r.decisions.is_empty());
+        assert_eq!(r.decisions.len(), 1, "the refusal, which was heard since");
     }
 
     #[test]
@@ -884,6 +989,92 @@ mod tests {
         assert!(r.decisions.iter().all(|d| d.verdict == Verdict::Entered));
         assert_eq!(r.let_in_by_us(t), [digest(1)]);
         assert!(r.let_in_by_us(t + DECISION_KEPT).is_empty());
+    }
+
+    #[test]
+    fn using_an_admission_keeps_its_date_and_its_place() {
+        let (mut r, t) = room();
+        let at = |s| t + Duration::from_secs(s);
+        r.decide(digest(1), Verdict::Admit, Some(GUEST), By::Us, t);
+        r.decide(digest(2), Verdict::Admit, Some(OTHER), By::Us, at(1));
+        r.spend(digest(1), GUEST, at(240));
+        assert_eq!(r.decisions[0].digest, digest(1), "still the oldest");
+        assert_eq!(r.let_in_by_us(at(299)).len(), 2);
+        // Our user let them in five minutes ago: newcomers are not told any more, however late it
+        // was used. It is still spent.
+        assert_eq!(r.let_in_by_us(at(300)), [digest(2)]);
+        r.sweep(at(539));
+        assert_eq!(r.hear(&digest(1), &GUEST, at(539)), Heard::Ignore);
+        assert_eq!(r.hear(&digest(1), &GUEST, at(540)), Heard::New);
+    }
+
+    #[test]
+    fn a_refusal_lasts_as_long_as_its_guest_knocks() {
+        let (mut r, t) = room();
+        r.decide(digest(1), Verdict::Refuse, Some(GUEST), bob(), t);
+        for n in 1..=5 {
+            let at = t + Duration::from_secs(n * 299);
+            r.sweep(at);
+            assert_eq!(r.hear(&digest(1), &OTHER, at), Heard::Ignore, "{n}");
+        }
+        let silent = t + Duration::from_secs(5 * 299) + DECISION_KEPT;
+        assert_eq!(r.hear(&digest(1), &GUEST, silent), Heard::New);
+    }
+
+    #[test]
+    fn dropped_knocks_are_said_once_in_a_while() {
+        let (mut r, t) = room();
+        assert!(r.may_say_full(t));
+        assert!(!r.may_say_full(t + FULL_EVERY - Duration::from_secs(1)));
+        assert!(r.may_say_full(t + FULL_EVERY));
+    }
+
+    #[test]
+    fn a_request_is_its_sender_s_and_with_a_passphrase_a_recent_one() {
+        let now = 1_750_000_000_000;
+        let hello = |tag, at| Hello {
+            tag,
+            at,
+            ..Hello::default()
+        };
+        let with_pass = RoomState::new(Room::new("max-team", true).unwrap());
+        for r in [&with_pass, &room().0] {
+            assert!(r.accepts(&hello(Some(GUEST), Some(now)), &GUEST, now));
+            assert!(!r.accepts(&hello(Some(GUEST), Some(now)), &OTHER, now));
+            assert!(!r.accepts(&hello(None, Some(now)), &GUEST, now));
+        }
+        for (at, good) in [
+            (Some(now - HS1_AGE_MS), true),
+            (Some(now + HS1_AGE_MS), true),
+            (Some(now - HS1_AGE_MS - 1), false),
+            (Some(now + HS1_AGE_MS + 1), false),
+            (None, false),
+        ] {
+            let hello = hello(Some(GUEST), at);
+            assert_eq!(with_pass.accepts(&hello, &GUEST, now), good, "{at:?}");
+            // By approval, a member reads it: a clock that is wrong keeps nobody out.
+            assert!(room().0.accepts(&hello, &GUEST, now));
+        }
+    }
+
+    #[test]
+    fn with_a_passphrase_used_requests_are_remembered_apart() {
+        let mut r = RoomState::new(Room::new("max-team", true).unwrap());
+        let t = Instant::now();
+        r.spend(digest(0), GUEST, t);
+        // Far more than the decisions kept.
+        for n in 1..MAX_USED {
+            r.spend(digest(n), GUEST, t);
+        }
+        let late = t + USED_KEPT - Duration::from_secs(1);
+        r.sweep(late);
+        assert!(r.is_used(&digest(0), late) && !r.is_used(&digest(MAX_USED), late));
+        r.spend(digest(MAX_USED), GUEST, late);
+        assert!(!r.is_used(&digest(0), late), "the oldest went");
+        assert!(r.is_used(&digest(1), late));
+        assert!(!r.is_used(&digest(1), t + USED_KEPT));
+        r.sweep(t + USED_KEPT);
+        assert_eq!(r.used.len(), 1);
     }
 
     #[test]

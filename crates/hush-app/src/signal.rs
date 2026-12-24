@@ -427,6 +427,14 @@ impl Rendezvous {
         Some((id, env))
     }
 
+    /// What would go to one more server.
+    #[cfg(test)]
+    pub(crate) fn tap(&mut self) -> mpsc::UnboundedReceiver<OutCmd> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.outs.push(tx);
+        rx
+    }
+
     fn broadcast(&self, cmd: OutCmd) {
         for o in &self.outs {
             let _ = o.send(cmd.clone());

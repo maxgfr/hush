@@ -1312,6 +1312,7 @@ dependencies = [
  "hush-app",
  "hush-core",
  "qrcode",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",

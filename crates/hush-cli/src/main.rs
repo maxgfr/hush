@@ -9,13 +9,19 @@ use hush_app::{
 };
 use hush_core::room::{MIN_PASSPHRASE, Room, check_passphrase};
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::io::Write;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
 mod sealed;
+mod secret;
+mod taking;
+
+pub(crate) use secret::read as read_secret;
+use taking::{Consent, NothingTaken, Taking, consent};
 
 const DEFAULT_BASE: &str = "https://hush.maxgfr.fr/";
 const DEFAULT_STUN: [&str; 2] = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
@@ -91,6 +97,11 @@ enum Command {
         /// Send them in this conversation link instead (peer to peer).
         #[arg(long, conflicts_with_all = ["to", "to_self", "p2p_only", "once"])]
         link: Option<String>,
+        /// Open a room under an id you choose and offer them to everyone who enters, as long as this
+        /// runs. You let each person in, or they need the passphrase (--passphrase). Nothing is
+        /// stored on a server.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["link", "to", "to_self", "once", "many", "wait", "expires"])]
+        room: Option<String>,
         /// Minutes before the link expires (10 to 10080).
         #[arg(long, default_value_t = 1440)]
         expires: u64,
@@ -121,11 +132,26 @@ enum Command {
         #[command(flatten)]
         net: NetArgs,
     },
-    /// Receive files: from a drop link, a drop sealed to you, or a conversation link.
+    /// Receive files: from a drop link, a drop sealed to you, a conversation link, or a room (its
+    /// link or its id).
+    ///
+    /// In a room entered by approval, anyone who guessed its id can pass for a member: you are asked
+    /// before anything is saved, once per person who offers files. With a passphrase, everything
+    /// offered is saved.
+    ///
+    /// Exit codes: 0 everything you wanted is saved, 1 an error or files that did not arrive, 3 the
+    /// link was already used, 4 it has expired, 5 you were not let into the room, 6 nobody is in it,
+    /// 7 you accepted no one's files.
+    #[command(verbatim_doc_comment)]
     Receive {
+        #[arg(value_name = "LINK_OR_ID")]
         link: String,
         #[arg(short, long, default_value = ".")]
         out: PathBuf,
+        /// Save what anyone in the room offers without asking, for scripts. No effect where nothing
+        /// is asked: links, and rooms with a passphrase.
+        #[arg(short, long)]
+        yes: bool,
         /// Your identity (a backup made by the app), for a drop sealed to you.
         #[arg(long, env = "HUSH_IDENTITY")]
         identity: Option<PathBuf>,
@@ -386,6 +412,8 @@ enum Mode {
     Chat,
     Send,
     Receive,
+    /// In a room, offers files to whoever enters.
+    Share,
 }
 
 fn notice(n: &Notice) -> String {
@@ -410,6 +438,9 @@ fn notice(n: &Notice) -> String {
         Notice::LetIn { name, by } => format!("{} let {} in", decider(by.as_deref()), someone(name)),
         Notice::TurnedAway { name, by } => {
             format!("{} did not let {} in", decider(by.as_deref()), someone(name))
+        }
+        Notice::KnocksDropped => {
+            "more people ask to enter than can wait: the others are not shown. Whoever knows the id can ask; a passphrase keeps them out (hush room ID --passphrase)".into()
         }
     }
 }
@@ -439,8 +470,12 @@ impl Requests {
         self.last
     }
 
+    fn number(&self, digest: &str) -> Option<usize> {
+        self.waiting.iter().find(|(_, d)| *d == digest).map(|(n, _)| *n)
+    }
+
     fn gone(&mut self, digest: &str) -> Option<usize> {
-        let n = self.waiting.iter().find(|(_, d)| *d == digest).map(|(n, _)| *n)?;
+        let n = self.number(digest)?;
         self.waiting.remove(&n);
         Some(n)
     }
@@ -459,12 +494,79 @@ impl Requests {
     }
 }
 
+/// Who is there, numbered as the requests are: `/ok` is about the person whose emojis were compared,
+/// not about whoever came since.
+#[derive(Default)]
+struct Members {
+    last: usize,
+    /// Number to peer and name.
+    here: BTreeMap<usize, (String, String)>,
+}
+
+impl Members {
+    fn add(&mut self, peer: &str, name: String) -> usize {
+        self.last += 1;
+        self.here.insert(self.last, (peer.into(), name));
+        self.last
+    }
+
+    fn renamed(&mut self, peer: &str, name: &str) {
+        for (p, n) in self.here.values_mut() {
+            if p == peer {
+                *n = name.into();
+            }
+        }
+    }
+
+    fn left(&mut self, peer: &str) {
+        self.here.retain(|_, (p, _)| p != peer);
+    }
+
+    fn name(&self, peer: &str) -> &str {
+        self.here.values().find(|(p, _)| p == peer).map_or("", |(_, n)| n)
+    }
+
+    /// `/ok N` or `/no N`: whether the emojis match, and for whom. The number can be left out when
+    /// only one person is there. `None` for any other line.
+    fn answer(&self, line: &str) -> Option<(bool, Result<String, String>)> {
+        let mut words = line.split_whitespace();
+        let ok = match words.next()? {
+            "/ok" => true,
+            "/no" => false,
+            _ => return None,
+        };
+        let peer = match (words.next(), words.next()) {
+            (None, _) if self.here.len() == 1 => self.here.values().next(),
+            (Some(n), None) => n.parse().ok().and_then(|n: usize| self.here.get(&n)),
+            _ => None,
+        };
+        let peer = peer.map(|(peer, _)| peer.clone()).ok_or_else(|| {
+            let all: Vec<String> = self
+                .here
+                .iter()
+                .map(|(n, (peer, name))| format!("{n} {}", who(name, &peer[..8.min(peer.len())])))
+                .collect();
+            if all.is_empty() {
+                "nobody is there to check".into()
+            } else {
+                format!(
+                    "say whose emojis, as in {} 1: {}",
+                    if ok { "/ok" } else { "/no" },
+                    all.join(", ")
+                )
+            }
+        });
+        Some((ok, peer))
+    }
+}
+
 /// Prints the conversation's events; returns when it ends.
 async fn drive(
     app: App,
     chat: ChatId,
     mode: Mode,
     offline: bool,
+    yes: bool,
     files: Vec<hush_app::drops::Source>,
     mut events: mpsc::UnboundedReceiver<Event>,
 ) -> Result<EndReason> {
@@ -475,9 +577,14 @@ async fn drive(
     let mut room: Option<(bool, bool)> = None;
     let mut met = false;
     let mut requests = Requests::default();
-    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut members = Members::default();
+    let (mut group, mut room_id) = (false, String::new());
+    let mut taking = Taking::default();
+    // The files we share and their size, how many could not be, and which of them each person has.
+    let (mut shared, mut size, mut unshared) = (0, 0, 0);
+    let mut delivered: HashMap<String, HashSet<String>> = HashMap::new();
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-    let interactive = mode == Mode::Chat || offline;
+    let mut interactive = matches!(mode, Mode::Chat | Mode::Share) || offline;
     let short = |peer: &str| peer.chars().take(8).collect::<String>();
     loop {
         tokio::select! {
@@ -486,6 +593,18 @@ async fn drive(
                 match ev {
                     Event::ChatOpened { kind: ChatKind::Room { id, passphrase, creator }, url, .. } => {
                         room = Some((passphrase, creator));
+                        group = true;
+                        room_id.clone_from(&id);
+                        if mode == Mode::Receive {
+                            match consent(!passphrase, yes, std::io::stdin().is_terminal()) {
+                                Ok(c) => taking.consent = c,
+                                Err(e) => {
+                                    app.send(Cmd::End { chat });
+                                    return Err(e);
+                                }
+                            }
+                            interactive = taking.consent == Consent::Ask;
+                        }
                         if creator && let Some(url) = url {
                             eprintln!("\nThe room “{id}” is open while someone is in it. Say its id, or send this link:\n");
                             println!("{url}");
@@ -495,9 +614,14 @@ async fn drive(
                             } else {
                                 "Someone in the room lets each person in: /accept N or /refuse N when they ask."
                             });
+                            if mode == Mode::Share {
+                                eprintln!("reading {}…", count(files.len()));
+                            }
                         }
                     }
-                    Event::ChatOpened { url: Some(url), .. } => {
+                    Event::ChatOpened { url, kind, .. } => {
+                        group = matches!(kind, ChatKind::Link { group: true, .. });
+                        let Some(url) = url else { continue };
                         eprintln!("\nSend this link (it expires, and a one-to-one link works only once):\n");
                         println!("{url}");
                         print_qr(&url);
@@ -511,6 +635,11 @@ async fn drive(
                             None => "waiting for the other side…",
                         });
                     }
+                    Event::ChatStatus { status: hush_app::ChatStatus::Waiting, .. }
+                        if room.is_some() && met && mode == Mode::Receive && taking.nothing_offered() =>
+                    {
+                        bail!("everyone left the room before offering a file");
+                    }
                     Event::ChatStatus { status: hush_app::ChatStatus::Waiting, .. } if room.is_some() && met => {
                         eprintln!("  you are alone in the room: it stays open while you are here");
                     }
@@ -521,8 +650,13 @@ async fn drive(
                         } else {
                             format!("and says their name is “{name}”")
                         };
-                        let taken = if same_name { " (someone here already has that name)" } else { "" };
+                        let taken = if same_name { " (as someone here, or who also asks, is called)" } else { "" };
                         eprintln!("\n? request {n}: someone asks to enter, {says}{taken} — /accept {n} or /refuse {n}");
+                    }
+                    Event::KnockSameName { digest, same_name: true, .. } => {
+                        if let Some(n) = requests.number(&digest) {
+                            eprintln!("  request {n}: someone else goes by the same name now, be sure who you let in");
+                        }
                     }
                     Event::KnockGone { digest, .. } => {
                         if let Some(n) = requests.gone(&digest) { eprintln!("  request {n} no longer waits"); }
@@ -534,24 +668,54 @@ async fn drive(
                     }
                     Event::PeerJoined { peer, name, sas, .. } => {
                         met = true;
-                        names.insert(peer.clone(), name.clone());
+                        // They may have been here before, under the same tag: they start again.
+                        delivered.remove(&peer);
+                        let n = members.add(&peer, name.clone());
                         eprintln!("\n✓ encrypted session with {} (ML-KEM-1024 + P-384)", who(&name, &short(&peer)));
+                        let emojis = format!("{}  ({})", hush_core::sas::render(&sas), hush_core::sas::names(&sas));
+                        if mode == Mode::Receive { taking.met(&peer, name, emojis.clone()); }
                         if !sas.is_empty() {
-                            let (render, spoken) = (hush_core::sas::render(&sas), hush_core::sas::names(&sas));
-                            eprintln!("  compare these emojis with them: {render}  ({spoken})");
-                            if mode == Mode::Chat { eprintln!("  type /ok if they match, /no if not"); }
+                            eprintln!("  compare these emojis with them: {emojis}");
+                            if matches!(mode, Mode::Chat | Mode::Share) {
+                                if group {
+                                    eprintln!("  type /ok {n} if they match, /no {n} if not");
+                                } else {
+                                    eprintln!("  type /ok if they match, /no if not");
+                                }
+                            }
                         }
                         if mode == Mode::Send && !offered {
                             offered = true;
                             for f in &files { app.send(Cmd::SendFileAs { chat, path: f.path.clone(), rel: f.rel.clone() }); }
                         }
                     }
-                    Event::PeerRenamed { peer, name, .. } => { names.insert(peer, name); }
-                    Event::PeerPath { peer, path, .. } => match path {
-                        PathKind::Direct => eprintln!("  direct path to {}", short(&peer)),
-                        PathKind::Relayed => eprintln!("  no direct path to {}, relayed (still end-to-end encrypted)", short(&peer)),
-                        PathKind::Local(_) | PathKind::Connecting => {}
-                    },
+                    Event::PeerRenamed { peer, name, .. } => {
+                        members.renamed(&peer, &name);
+                        taking.renamed(&peer, name);
+                    }
+                    Event::PeerPath { peer, path, .. } => {
+                        if path != PathKind::Connecting { taking.reachable(&peer, tokio::time::Instant::now()); }
+                        match path {
+                            PathKind::Direct => eprintln!("  direct path to {}", short(&peer)),
+                            PathKind::Relayed => eprintln!("  no direct path to {}, relayed (still end-to-end encrypted)", short(&peer)),
+                            PathKind::Local(_) | PathKind::Connecting => {}
+                        }
+                    }
+                    Event::PeerAway { peer, away, .. } => {
+                        taking.away(&peer, away);
+                        let name = who(members.name(&peer), &short(&peer));
+                        eprintln!("  {}", if away {
+                            format!("nothing has come from {name} for a while: they may be gone")
+                        } else {
+                            format!("{name} is there again")
+                        });
+                    }
+                    Event::Sharing { peer, more, missing, .. } if mode == Mode::Receive => {
+                        taking.sharing(&peer, more, missing, tokio::time::Instant::now());
+                        let from = who(members.name(&peer), &short(&peer));
+                        if more { eprintln!("{from} has files to offer…"); }
+                        if missing > 0 { eprintln!("  ✗ {from} could not read {} of those they share", count(missing)); }
+                    }
                     Event::PeerVerified { peer, by_me: true, by_peer: true, .. } => {
                         eprintln!("  ✓ verified by both sides ({})", short(&peer));
                     }
@@ -560,9 +724,31 @@ async fn drive(
                         println!("{}: {}", who(&author, &short(&peer)), text.replace('\n', "\n    "));
                     }
                     Event::FileOffered { peer: Some(peer), id, name, size, .. } => {
-                        let from = names.get(&peer).cloned().unwrap_or_default();
-                        eprintln!("{} offers {name} ({}) — /get {id}", who(&from, &short(&peer)), human(size));
-                        if mode == Mode::Receive { app.send(Cmd::GetFile { chat, id }); }
+                        let from = who(members.name(&peer), &short(&peer));
+                        if mode != Mode::Receive {
+                            eprintln!("{from} offers {name} ({}) — /get {id}", human(size));
+                        } else if taking.offered(&peer, &id, &name, size, tokio::time::Instant::now()) {
+                            eprintln!("{from} offers {name} ({})", human(size));
+                            app.send(Cmd::GetFile { chat, id });
+                        }
+                    }
+                    Event::FileOffered { peer: None, size: s, .. } if mode == Mode::Share => {
+                        shared += 1;
+                        size += s;
+                    }
+                    Event::Shared { failed, .. } if mode == Mode::Share => {
+                        unshared = failed;
+                        if shared == 0 {
+                            eprintln!("  none of the files could be read: there is nothing to share");
+                            app.send(Cmd::End { chat });
+                            continue;
+                        }
+                        eprintln!(
+                            "Sharing {} ({}) with everyone who enters, as long as this runs. They can use `hush receive {room_id}`.",
+                            count(shared),
+                            human(size)
+                        );
+                        if failed > 0 { eprintln!("  ✗ {} could not be read, and nobody gets them", count(failed)); }
                     }
                     Event::FileOffered { peer: None, id, name, size, .. } => {
                         eprintln!("  offered {name} ({size} bytes) as {id}");
@@ -571,27 +757,84 @@ async fn drive(
                         eprint!("\r  receiving… {:>3}% ({} / {})", done * 100 / total.max(1), human(done), human(total));
                         let _ = std::io::stderr().flush();
                     }
-                    Event::FileSaved { path, .. } => eprintln!("\n  ✓ saved {} (SHA-256 verified)", path.display()),
-                    Event::FileFailed { id, reason, .. } => eprintln!("\n  ✗ {id}: {reason}"),
+                    Event::FileSaved { id, path, .. } => {
+                        eprintln!("\n  ✓ saved {} (SHA-256 verified)", path.display());
+                        taking.over(&id, true);
+                    }
+                    Event::FileFailed { id, reason, .. } => {
+                        eprintln!("\n  ✗ {id}: {reason}");
+                        taking.over(&id, false);
+                    }
+                    Event::MessageDeleted { id, .. } => {
+                        if taking.withdrawn(&id, tokio::time::Instant::now()) {
+                            eprintln!("\n  they took their files back: nothing to answer any more");
+                        }
+                    }
+                    Event::FileDelivered { id, peer, .. } if mode == Mode::Share => {
+                        let has = delivered.entry(peer.clone()).or_default();
+                        if has.insert(id) && has.len() == shared {
+                            let name = who(members.name(&peer), &short(&peer));
+                            let what = if unshared == 0 {
+                                format!("everything ({}", count(shared))
+                            } else {
+                                format!("the {} you share, not the {unshared} that could not be read (", count(shared))
+                            };
+                            eprintln!("  ✓ {name} has {what}, SHA-256 verified on their side)");
+                        }
+                    }
                     Event::FileDelivered { id, peer, .. } => {
                         eprintln!("  ✓ {id} delivered to {}", short(&peer));
                         pending_files = pending_files.saturating_sub(1);
                         if mode == Mode::Send && pending_files == 0 {
                             // Let the last chunks drain before saying goodbye.
-                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            tokio::time::sleep(Duration::from_secs(2)).await;
                             app.send(Cmd::End { chat });
                         }
                     }
-                    Event::PeerLeft { peer, name, .. } => eprintln!("{} left", who(&name, &short(&peer))),
+                    Event::PeerLeft { peer, name, .. } => {
+                        members.left(&peer);
+                        delivered.remove(&peer);
+                        let asked = taking.left(&peer, tokio::time::Instant::now());
+                        let gone = if asked { ": nothing to answer any more" } else { "" };
+                        eprintln!("{}{} left{gone}", if asked { "\n" } else { "" }, who(&name, &short(&peer)));
+                    }
                     Event::Notice { notice: n, .. } => {
                         if !matches!(n, Notice::Joined { .. } | Notice::Left { .. }) { eprintln!("  {}", notice(&n)); }
                     }
-                    Event::ChatEnded { chat: c, reason } if c == chat => return Ok(reason),
+                    Event::ChatEnded { chat: c, reason } if c == chat => {
+                        if room.is_some() && mode == Mode::Receive { taking.result()?; }
+                        if unshared > 0 {
+                            bail!("{} of {} files were not shared: they could not be read", unshared, unshared + shared);
+                        }
+                        return Ok(reason);
+                    }
                     _ => {}
                 }
             }
             line = stdin.next_line(), if interactive => {
+                // In a room, `receive` reads the answers to its questions, and nothing else.
+                if mode == Mode::Receive && room.is_some() {
+                    let now = tokio::time::Instant::now();
+                    match line {
+                        Ok(Some(line)) => match taking.answer(&line, now) {
+                            Some(a) if a.yes => {
+                                eprintln!("  saving {} from {}", count(a.files.len()), a.name);
+                                for id in a.files { app.send(Cmd::GetFile { chat, id }); }
+                            }
+                            Some(a) => eprintln!("  nothing is taken from {}", a.name),
+                            None => {}
+                        },
+                        _ => {
+                            interactive = false;
+                            taking.closed(now);
+                            eprintln!("\n  no more answers: nothing else is saved");
+                        }
+                    }
+                    continue;
+                }
                 let Ok(Some(line)) = line else {
+                    // Nothing more to read. A script may well send files without a terminal.
+                    interactive = false;
                     if mode == Mode::Chat { app.send(Cmd::End { chat }); }
                     continue;
                 };
@@ -604,11 +847,16 @@ async fn drive(
                     Cmd::Manual { code: rest.trim().to_string() }
                 } else if l.starts_with("hushcode:") {
                     Cmd::Manual { code: l.to_string() }
-                } else if l == "/ok" {
-                    Cmd::Verify { chat, peer: None, ok: true }
-                } else if l == "/no" {
-                    eprintln!("  the emojis did not match: connection closed");
-                    Cmd::Verify { chat, peer: None, ok: false }
+                } else if let Some((ok, peer)) = members.answer(l) {
+                    let peer = match peer {
+                        Ok(peer) => Some(peer),
+                        Err(e) => {
+                            eprintln!("  {e}");
+                            continue;
+                        }
+                    };
+                    if !ok { eprintln!("  the emojis did not match: connection closed"); }
+                    Cmd::Verify { chat, peer, ok }
                 } else if let Some((accept, digest)) = requests.answer(l) {
                     match digest {
                         Some(digest) if accept => Cmd::Admit { chat, digest },
@@ -621,24 +869,41 @@ async fn drive(
                 } else if l == "/quit" || l == "/end" {
                     Cmd::End { chat }
                 } else if l == "/help" {
-                    eprintln!("/file PATH  send a file · /get ID  download an offered file · /ok /no  emojis match or not · /code CODE  paste a code · /accept N /refuse N  answer a request to enter the room · /quit  end and erase");
+                    eprintln!("/file PATH  send a file · /get ID  download an offered file · /ok N /no N  their emojis match or not (N: only when several people are here) · /code CODE  paste a code · /accept N /refuse N  answer a request to enter the room · /quit  end and erase");
+                    continue;
+                } else if mode == Mode::Share {
+                    eprintln!("  this only shares files: /accept N or /refuse N, /ok N or /no N for the emojis, /quit to stop");
                     continue;
                 } else {
                     Cmd::Send { chat, text: line }
                 };
                 app.send(cmd);
             }
+            () = quiet(taking.done_at()), if mode == Mode::Receive && room.is_some() => {
+                taking.leaving();
+                app.send(Cmd::End { chat });
+            }
+            () = quiet(taking.ask_at()), if mode == Mode::Receive => {
+                if let Some(question) = taking.ask() {
+                    eprint!("{question}");
+                    let _ = std::io::stderr().flush();
+                }
+            }
             _ = tokio::signal::ctrl_c() => app.send(Cmd::End { chat }),
         }
     }
 }
 
-pub(crate) fn read_secret(prompt: &str) -> Result<String> {
-    eprint!("{prompt}: ");
-    std::io::stderr().flush()?;
-    let mut s = String::new();
-    std::io::stdin().read_line(&mut s)?;
-    Ok(s.trim_end_matches(['\r', '\n']).to_string())
+/// Waits until then, or for ever.
+async fn quiet(until: Option<tokio::time::Instant>) {
+    match until {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn count(files: usize) -> String {
+    format!("{files} file{}", if files == 1 { "" } else { "s" })
 }
 
 fn backup(action: BackupCmd) -> Result<()> {
@@ -787,6 +1052,7 @@ async fn join_room(app: &App, input: String, room: &Room, mut passphrase: Option
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let mut yes = false;
     let (mode, cfg, target, offline, files) = match cli.command {
         Command::New {
             group,
@@ -853,7 +1119,26 @@ async fn main() -> Result<()> {
         } => return sealed::remove(&link, identity, passphrase).await,
         Command::Send {
             files,
+            room: Some(id),
+            pass,
+            net,
+            ..
+        } => {
+            let id = Room::new(&id, false).map_err(|_| RoomError::BadId)?.id().to_string();
+            let what = What::Room { id, ttl: net.ttl };
+            let passphrase = pass.given();
+            (
+                Mode::Share,
+                net.config(PathBuf::from(".")),
+                Target { what, passphrase },
+                net.offline,
+                hush_app::drops::collect(&files)?,
+            )
+        }
+        Command::Send {
+            files,
             link: None,
+            room: None,
             expires,
             p2p_only,
             once,
@@ -897,10 +1182,12 @@ async fn main() -> Result<()> {
         Command::Receive {
             link,
             out,
+            yes: without_asking,
             identity,
             pass,
             net,
         } => {
+            yes = without_asking;
             std::fs::create_dir_all(&out)?;
             if let Ok(locator) = hush_core::link::Locator::parse_sealed(&link) {
                 sealed::receive_sealed(locator, identity, out).await?;
@@ -928,14 +1215,20 @@ async fn main() -> Result<()> {
         }
     };
     let mut target = target;
-    // Only a chat enters a room; elsewhere its link is not one.
+    // `send` only opens one: its files go to everyone in the room, not into someone else's.
     let room = match &target.what {
         What::Room { id, .. } => Room::new(id, target.passphrase.is_some()).ok(),
-        What::Join(input) if mode == Mode::Chat => Room::parse(input).or_else(|_| Room::new(input, false)).ok(),
+        What::Join(input) if mode != Mode::Send => Room::parse(input).or_else(|_| Room::new(input, false)).ok(),
         _ => None,
     };
     if room.is_some() && offline {
         bail!("a room is found through the relays: --offline is for links");
+    }
+    // A link says how the room is entered; an id alone does not, and is checked once a member tells.
+    if let (What::Join(input), Mode::Receive) = (&target.what, mode)
+        && let Ok(room) = Room::parse(input)
+    {
+        consent(!room.passphrase(), yes, std::io::stdin().is_terminal())?;
     }
     if let (What::Join(link), None) = (&target.what, &room) {
         let parsed = hush_core::link::Link::parse(link).map_err(util::link_error)?;
@@ -969,10 +1262,27 @@ async fn main() -> Result<()> {
             .0
         }
     };
-    let reason = drive(app.clone(), chat, mode, offline, files, ev_rx).await?;
+    if mode == Mode::Share {
+        app.send(Cmd::ShareFiles {
+            chat,
+            files: files.iter().map(|f| (f.path.clone(), f.rel.clone())).collect(),
+        });
+    }
+    let taking = mode == Mode::Receive;
+    let reason = drive(app.clone(), chat, mode, offline, yes, files, ev_rx).await;
     // Give farewells a moment to leave.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Exits by itself in every case: a pending read on stdin would otherwise keep the runtime alive.
+    let reason = reason.unwrap_or_else(|e| {
+        if e.is::<NothingTaken>() {
+            eprintln!("{e}");
+            std::process::exit(7);
+        }
+        eprintln!("Error: {e:?}");
+        std::process::exit(1);
+    });
     match reason {
+        EndReason::Ended if taking => eprintln!("done: keys erased"),
         EndReason::Ended | EndReason::Mismatch => eprintln!("ended: keys erased, nothing was saved"),
         EndReason::PeerLeft => eprintln!("the other side ended the conversation: keys erased"),
         EndReason::Failed => eprintln!("the connection failed"),
@@ -990,7 +1300,6 @@ async fn main() -> Result<()> {
             std::process::exit(5);
         }
     }
-    // Exit now: a pending read on stdin would otherwise keep the runtime alive.
     std::process::exit(0);
 }
 
@@ -1028,6 +1337,28 @@ mod tests {
         assert!(parse(&["--self", "--p2p-only"]).is_err());
     }
 
+    /// Files sent by id are stored nowhere and addressed to nobody in particular.
+    #[test]
+    fn files_sent_by_id_take_no_option_of_a_copy_or_an_addressee() {
+        let parse =
+            |args: &[&str]| Cli::try_parse_from([&["hush", "send", "a.txt", "--room", "max-team"], args].concat());
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--passphrase", "correct horse battery", "--name", "Alice"]).is_ok());
+        for args in [
+            &["--to", "Bob"][..],
+            &["--self"],
+            &["--wait"],
+            &["--once"],
+            &["--many"],
+            &["--expires", "60"],
+            &["--link", "https://hush.maxgfr.fr/#x"],
+        ] {
+            let e = parse(args).err().unwrap_or_else(|| panic!("{args:?} is accepted"));
+            assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict, "{args:?}");
+            assert!(e.to_string().contains("--room"), "{e}");
+        }
+    }
+
     #[test]
     fn a_request_keeps_its_number_and_no_other_gets_it() {
         let mut r = Requests::default();
@@ -1046,6 +1377,31 @@ mod tests {
         assert_eq!(r.answer("/accepted 4"), None);
         assert_eq!(r.answer("accept 4"), None);
         assert_eq!(r.waiting.len(), 1);
+    }
+
+    #[test]
+    fn emojis_are_compared_with_one_person_at_a_time() {
+        let mut m = Members::default();
+        let refused = |m: &Members, line: &str| m.answer(line).unwrap().1.unwrap_err();
+        assert!(refused(&m, "/ok").contains("nobody"));
+        assert_eq!((m.add("aaaaaaaaaa", "Bob".into()), m.name("aaaaaaaaaa")), (1, "Bob"));
+        let bob = || Ok("aaaaaaaaaa".to_string());
+        assert_eq!(m.answer("/ok"), Some((true, bob())));
+        assert_eq!(m.answer("/no 1"), Some((false, bob())));
+        // Whoever came since was not compared with anyone.
+        assert_eq!(m.add("bbbbbbbbbb", String::new()), 2);
+        m.renamed("aaaaaaaaaa", "Robert");
+        let e = refused(&m, "/ok");
+        assert!(e.contains("/ok 1") && e.contains("1 Robert, 2 peer bbbbbbbb"), "{e}");
+        assert_eq!(m.answer(" /ok  1 "), Some((true, bob())));
+        for typo in ["/ok 3", "/no Bob", "/ok 1 2", "/no way", "/ok -1"] {
+            assert!(m.answer(typo).unwrap().1.is_err(), "{typo}");
+        }
+        assert_eq!(m.answer("/okay"), None);
+        // A number is not used again, even when the same person comes back.
+        m.left("bbbbbbbbbb");
+        assert_eq!(m.add("bbbbbbbbbb", "Bob".into()), 3);
+        assert!(m.answer("/ok 2").unwrap().1.is_err());
     }
 
     /// The passphrase of a new room is never an argument: other users of the machine see those.

@@ -1,6 +1,7 @@
 //! Application messages inside sessions and handshakes, validated as strictly as
 //! `web/src/app/protocol.ts` does: anything malformed is dropped.
 
+use hush_core::envelope::PeerTag;
 use serde_json::{Value, json};
 
 use crate::text::clean_name;
@@ -19,6 +20,10 @@ pub struct Hello {
     /// Contact requests carry the requester's bundle (base64url).
     pub bundle: Option<String>,
     pub note: Option<String>,
+    /// Requests to enter a room: the sender's clock (ms), and its own rendezvous tag. Both are
+    /// authenticated with the rest, so a recorded request serves neither later nor someone else.
+    pub at: Option<u64>,
+    pub tag: Option<PeerTag>,
 }
 
 /// Base64url length of `n` bytes, for the size limits of encoded fields.
@@ -38,6 +43,14 @@ pub fn hello(name: &str, sdp: Option<&str>) -> Vec<u8> {
     v.to_string().into_bytes()
 }
 
+/// The payload of a room's HS1.
+pub fn room_hello(name: &str, tag: &PeerTag, at: u64) -> Vec<u8> {
+    let tag = hush_core::b64::encode(tag);
+    json!({"v": 1, "name": name, "at": at, "tag": tag})
+        .to_string()
+        .into_bytes()
+}
+
 pub fn parse_hello(b: &[u8]) -> Option<Hello> {
     let v: Value = serde_json::from_slice(b).ok()?;
     if v["v"] != 1 {
@@ -48,6 +61,8 @@ pub fn parse_hello(b: &[u8]) -> Option<Hello> {
         sdp: str_max(&v["sdp"], 64_000).map(str::to_string),
         bundle: str_max(&v["bundle"], b64_len(hush_core::bundle::MAX_BUNDLE)).map(str::to_string),
         note: str_max(&v["note"], 280).map(|s| crate::text::clean_text(s).trim().to_string()),
+        at: v["at"].as_u64(),
+        tag: v["tag"].as_str().and_then(|t| hush_core::b64::decode_array(t).ok()),
     })
 }
 
@@ -138,12 +153,30 @@ pub enum ChatMsg {
         id: String,
     },
     FileDrop(FileDrop),
+    /// Whether the sender still has files to offer among those it shares in the room.
+    Shared {
+        more: bool,
+        /// With the last one: how many others its sender could not read.
+        missing: usize,
+    },
 }
 
 fn is_mime(s: &str) -> bool {
     let mut parts = s.splitn(2, '/');
     let ok = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b));
     matches!((parts.next(), parts.next()), (Some(a), Some(b)) if ok(a) && ok(b))
+}
+
+/// The largest number of unread files that `shared` tells.
+const MAX_MISSING: u64 = 4096;
+
+/// Tells whether more files are to be offered, and at the end how many could not be read.
+pub fn shared(more: bool, missing: usize) -> Value {
+    let mut m = json!({"t": "shared", "more": more});
+    if !more && missing > 0 {
+        m["missing"] = json!((missing as u64).min(MAX_MISSING));
+    }
+    m
 }
 
 pub fn parse_chat(b: &[u8]) -> Option<ChatMsg> {
@@ -203,6 +236,14 @@ pub fn parse_chat(b: &[u8]) -> Option<ChatMsg> {
                 locator: hush_core::link::Locator::new(header, servers).ok()?,
                 key,
             }))
+        }
+        "shared" => {
+            let more = v["more"].as_bool()?;
+            let missing = v["missing"].as_u64().filter(|n| !more && *n <= MAX_MISSING);
+            Some(ChatMsg::Shared {
+                more,
+                missing: missing.unwrap_or(0) as usize,
+            })
         }
         _ => None,
     }
@@ -274,7 +315,46 @@ mod tests {
         );
         let h = parse_hello(br#"{"v":1,"name":"x","sdp":"s"}"#).unwrap();
         assert_eq!(h.sdp.as_deref(), Some("s"));
+        assert_eq!((h.at, h.tag), (None, None));
         assert!(parse_hello(br#"{"v":2}"#).is_none());
+        // What a room's HS1 says besides: its exact form is that of the web app.
+        let hello = room_hello("x", &[7; 16], 1_750_000_000_000);
+        let v: Value = serde_json::from_slice(&hello).unwrap();
+        let tag = "BwcHBwcHBwcHBwcHBwcHBw";
+        assert_eq!(v, json!({"v": 1, "name": "x", "at": 1_750_000_000_000_u64, "tag": tag}));
+        let h = parse_hello(&hello).unwrap();
+        assert_eq!((h.at, h.tag), (Some(1_750_000_000_000), Some([7; 16])));
+        for bad in [json!(tag[1..]), json!(7), json!(format!("{tag}="))] {
+            let hello = json!({"v": 1, "name": "x", "at": "soon", "tag": bad}).to_string();
+            let h = parse_hello(hello.as_bytes()).unwrap();
+            assert_eq!((h.at, h.tag), (None, None));
+        }
+        for more in [true, false] {
+            let m = json!({"t": "shared", "more": more});
+            assert_eq!(shared(more, 0), m);
+            let read = Some(ChatMsg::Shared { more, missing: 0 });
+            assert_eq!(parse_chat(m.to_string().as_bytes()), read);
+        }
+        // How many files are missing goes with the last one only. A wrong number is as none.
+        let last = |missing: Value| json!({"t": "shared", "more": false, "missing": missing});
+        assert_eq!(shared(false, 3), last(json!(3)));
+        assert_eq!(shared(false, 5000), last(json!(4096)));
+        assert_eq!(shared(true, 3), json!({"t": "shared", "more": true}));
+        let bad = [
+            json!(0),
+            json!(-1),
+            json!(4097),
+            json!(1.5),
+            json!("3"),
+            json!([3]),
+            Value::Null,
+        ];
+        let good = [(json!(1), 1), (json!(4096), 4096)];
+        for (n, missing) in good.into_iter().chain(bad.map(|n| (n, 0))) {
+            let read = Some(ChatMsg::Shared { more: false, missing });
+            assert_eq!(parse_chat(last(n).to_string().as_bytes()), read);
+        }
+        assert!(parse_chat(br#"{"t":"shared"}"#).is_none());
         // A message's length counts characters, as the web app does: an emoji is one.
         for one in ["a", "\u{e9}", "\u{1f98a}"] {
             let msg = |n| json!({"t": "msg", "id": "abcdefgh", "ts": 1, "text": one.repeat(n)}).to_string();

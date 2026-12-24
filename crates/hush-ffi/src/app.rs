@@ -414,7 +414,7 @@ fn notice(n: Notice) -> Option<NoticeKind> {
         Notice::FilesNeedDirect => NoticeKind::FilesNeedDirect,
         Notice::CannotSend { reason } => NoticeKind::CannotSend { reason },
         Notice::NotACode => NoticeKind::NotACode,
-        Notice::LetIn { .. } | Notice::TurnedAway { .. } => return None,
+        Notice::LetIn { .. } | Notice::TurnedAway { .. } | Notice::KnocksDropped => return None,
     })
 }
 
@@ -584,7 +584,12 @@ impl AppEvent {
                 },
                 chat,
             },
-            Event::Knock { .. } | Event::KnockGone { .. } => return None,
+            Event::Knock { .. }
+            | Event::KnockSameName { .. }
+            | Event::KnockGone { .. }
+            | Event::PeerAway { .. }
+            | Event::Shared { .. }
+            | Event::Sharing { .. } => return None,
         })
     }
 }

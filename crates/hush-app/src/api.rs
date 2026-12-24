@@ -167,6 +167,8 @@ pub enum Notice {
         name: String,
         by: Option<String>,
     },
+    /// So many people wait for an answer that others who ask to enter are not shown.
+    KnocksDropped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,6 +241,13 @@ pub enum Event {
         peer: String,
         path: PathKind,
     },
+    /// Nothing came from this member of a room for a few minutes, or it is heard again. It stays a
+    /// member, unless someone else needs the place.
+    PeerAway {
+        chat: ChatId,
+        peer: String,
+        away: bool,
+    },
     PeerLeft {
         chat: ChatId,
         peer: String,
@@ -295,6 +304,21 @@ pub enum Event {
         id: String,
         peer: String,
     },
+    /// The files of a `Cmd::ShareFiles` were read: this many are on offer from now on, and that many
+    /// are not (a `Notice` said why).
+    Shared {
+        chat: ChatId,
+        files: usize,
+        failed: usize,
+    },
+    /// This member of a room still has files to offer, or offered all those it shares, but for the
+    /// `missing` ones that it could not read.
+    Sharing {
+        chat: ChatId,
+        peer: String,
+        more: bool,
+        missing: usize,
+    },
     Notice {
         chat: ChatId,
         notice: Notice,
@@ -306,7 +330,13 @@ pub enum Event {
         digest: String,
         /// What they typed, cleaned: nothing proves it. May be empty.
         name: String,
-        /// Someone in the room already goes by that name.
+        /// Someone in the room, or someone else who waits, goes by that name.
+        same_name: bool,
+    },
+    /// That changed since.
+    KnockSameName {
+        chat: ChatId,
+        digest: String,
         same_name: bool,
     },
     /// Nothing to answer any more: decided (by any member), silent, or the room is locked or full.
@@ -359,6 +389,8 @@ pub enum RoomError {
     ShortPassphrase,
     NobodyThere,
     PassphraseNeeded,
+    /// The link says that the room is entered by approval, and a passphrase was given.
+    PassphraseUnused,
     /// This engine is already in it, at its door, or looking for it.
     AlreadyHere,
 }
@@ -374,6 +406,9 @@ impl std::fmt::Display for RoomError {
             Self::ShortPassphrase => write!(f, "a room's passphrase has at least {MIN_PASSPHRASE} characters"),
             Self::NobodyThere => f.write_str("nobody is in this room"),
             Self::PassphraseNeeded => f.write_str("this room needs a passphrase"),
+            Self::PassphraseUnused => f.write_str(
+                "this link opens a room that takes no passphrase, but asks its members: check the link, or leave the passphrase out",
+            ),
             Self::AlreadyHere => f.write_str("this room is already open here"),
         }
     }
