@@ -780,13 +780,27 @@ async fn members_answer_lookups_and_guests_do_not() {
     assert_eq!(room_error(&e), Some(RoomError::AlreadyHere));
     alice.app.send(Cmd::End { chat: ca });
     open(&alice, None).await;
+    // The relay may not know yet that she listens again: what comes before that is lost.
+    for _ in 0..60 {
+        if !stranger.heard(kind::HERE, None).is_empty() {
+            break;
+        }
+        stranger.say(random(), kind::LOOKUP, &[], BROADCAST);
+        settle().await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let before = stranger.heard(kind::HERE, None).len();
     for _ in 0..5 {
         stranger.say(random(), kind::LOOKUP, &[], BROADCAST);
     }
+    let here = stranger.hear(before + 1, kind::HERE, None).await;
     settle().await;
-    let here = stranger.heard(kind::HERE, None);
-    assert_eq!(here.len(), 1, "at most once per second");
-    assert_eq!(here[0].body, [1]);
+    assert_eq!(
+        stranger.heard(kind::HERE, None).len(),
+        before + 1,
+        "at most once per second"
+    );
+    assert!(here.iter().all(|h| h.body == [1]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
