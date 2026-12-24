@@ -42,6 +42,7 @@ import {
   isUnlocked,
   loadHistory,
   removeHistory,
+  renewContact,
   saveContact,
 } from "./store";
 
@@ -226,13 +227,7 @@ export class Contacts {
       const c = chat.contact ?? contacts.value.find((x) => x.key === hex(info.idHash));
       if (c && c.key === hex(info.idHash) && this.me()) {
         // The name stays the one saved: a contact cannot rename itself in your book.
-        // Start from the saved record, not this chat's copy: its settings may have changed since.
-        const current = contacts.value.find((x) => x.key === c.key) ?? c;
-        void saveContact({
-          ...current,
-          bundle: toB64u(info.bytes),
-          name: current.name || info.name,
-        }).catch(() => {});
+        void renewContact(c.key, toB64u(info.bytes), info.name).catch(() => {});
       } else if (!c && this.me()) {
         void this.store(peer, info, chat);
       }

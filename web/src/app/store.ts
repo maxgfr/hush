@@ -341,6 +341,22 @@ export async function saveContact(c: Contact): Promise<void> {
 }
 
 /**
+ * A contact's newer bundle, in the record as stored. One removed since, in this tab or another,
+ * stays removed.
+ */
+export async function renewContact(key: string, bundle: string, name: string): Promise<void> {
+  const saved = await transact([["contact", key]], (r) => {
+    const c = r.read<Contact>("contact", key);
+    if (!c) return null;
+    const next = { ...c, bundle, name: c.name || name };
+    r.write("contact", key, next);
+    return next;
+  });
+  const others = contacts.value.filter((x) => x.key !== key);
+  contacts.value = saved ? [...others, saved] : others;
+}
+
+/**
  * Keeps a contact's messages from now on, or stops and erases those kept: in one transaction, so
  * that one arriving meanwhile, in this tab or another, does not bring the history back.
  */
