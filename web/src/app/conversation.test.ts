@@ -80,3 +80,13 @@ test("a member's answer sealed again under another tag is not answered twice", a
   const answers = heard.filter((e) => e.kind === Kind.HS3).map((e) => toB64u(e.body));
   expect(new Set(answers).size).toBe(1);
 });
+
+test("the link to share keeps the address of the app, without the language of this visit", () => {
+  const r = new Rendezvous({ config: DEFAULT_SIGNAL_CONFIG, factory: new MemoryBus().factory() });
+  open.push(r);
+  const c = Conversation.create(r, { group: false, ttlMin: 10, name: () => "Alice" });
+  const link = `https://hush.example/#${c.fragment}`;
+  expect(c.url("https://hush.example/#old")).toBe(link);
+  expect(c.url("https://hush.example/?lang=fr#old")).toBe(link);
+  expect(c.url("https://hush.example/?lang=fr&relay=x")).toBe(link.replace("#", "?relay=x#"));
+});

@@ -114,6 +114,24 @@ test("a full storage is reported instead of claiming the change was saved", asyn
   await expect(page.getByRole("button", { name: "Saved" })).toHaveCount(0);
 });
 
+test("the French page opens the app in French for that visit, and a language picked there wins", async ({
+  page,
+}) => {
+  const html = page.locator("html");
+  await page.goto(`${BASE}/about/fr/index.html`);
+  await page.getByRole("link", { name: "Ouvrir hush" }).click();
+  await expect(html).toHaveAttribute("lang", "fr");
+  expect(await page.evaluate(() => localStorage.getItem("hush.lang"))).toBeNull();
+  await page.goto(`${BASE}/?lang=fr&kept=1`);
+  await expect(html).toHaveAttribute("lang", "fr");
+  await page.getByRole("button", { name: "Langue" }).click();
+  await expect(page).toHaveURL(/\?kept=1/);
+  await page.reload();
+  await expect(html).toHaveAttribute("lang", "en");
+  await page.goto(`${BASE}/?lang=xx`);
+  await expect(html).toHaveAttribute("lang", "en");
+});
+
 test("a French browser opens in English; French once picked stays", async ({ browser }) => {
   const ctx = await browser.newContext({ locale: "fr-FR" });
   const page = await ctx.newPage();

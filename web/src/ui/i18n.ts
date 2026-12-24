@@ -515,7 +515,24 @@ export function sasName(index: number, english: string): string {
 }
 export type Lang = keyof typeof dicts;
 
+/** `?lang=fr` in the address, as the French page links here: the language of this visit, never saved. */
+function askedLang(): Lang | null {
+  const asked =
+    typeof location === "undefined" ? null : new URLSearchParams(location.search).get("lang");
+  return asked === "en" || asked === "fr" ? asked : null;
+}
+
+/** Takes `?lang=` out of the address: a language picked here wins over it, after a reload too. */
+function forgetAskedLang(): void {
+  const url = new URL(location.href);
+  if (!url.searchParams.has("lang")) return;
+  url.searchParams.delete("lang");
+  history.replaceState(history.state, "", url);
+}
+
 function initial(): Lang {
+  const asked = askedLang();
+  if (asked) return asked;
   try {
     const saved = localStorage.getItem("hush.lang");
     if (saved === "fr" || saved === "en") return saved;
@@ -528,6 +545,7 @@ function initial(): Lang {
 export const lang = signal<Lang>(typeof window === "undefined" ? "en" : initial());
 
 export function setLang(l: Lang): void {
+  forgetAskedLang();
   lang.value = l;
   document.documentElement.lang = l;
   try {

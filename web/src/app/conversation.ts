@@ -139,9 +139,12 @@ export class Conversation extends Chat {
     return c;
   }
 
-  /** The link to share (group members can share it too). */
+  /** The link to share (group members can share it too), without the language of this visit. */
   url(base: string): string {
-    return `${base.split("#")[0]}#${this.fragment}`;
+    const app = new URL(base);
+    app.searchParams.delete("lang");
+    app.hash = this.fragment;
+    return app.href;
   }
 
   private startJoin(): void {
