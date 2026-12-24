@@ -6,6 +6,7 @@ import {
   describe,
   expect,
   setDefaultTimeout,
+  spyOn,
   test,
 } from "bun:test";
 import { signal } from "@preact/signals";
@@ -52,6 +53,7 @@ let skipped = 0;
 let bus: MemoryBus;
 let root: RoomRoot;
 const open: { close(): void }[] = [];
+let cheaper: { mockRestore(): void } | null = null;
 
 beforeAll(async () => {
   await loadCore();
@@ -72,6 +74,8 @@ beforeEach(() => {
 afterEach(() => {
   for (const o of open.splice(0).reverse()) o.close();
   Date.now = realNow;
+  cheaper?.mockRestore();
+  cheaper = null;
 });
 afterAll(() => {
   globalThis.RTCPeerConnection = realPC;
@@ -575,6 +579,8 @@ describe("knocks", () => {
   });
 
   test("wait at most twenty at a time, and go when their guest falls silent", async () => {
+    // 21 real proofs of work take a minute on a slow machine: these are 256 times cheaper.
+    cheaper = spyOn(hush(), "powBits").mockReturnValue(12);
     const alice = person("Alice", "creator");
     const stranger = new Stranger();
     const guests = Array.from({ length: MAX_KNOCKS + 1 }, (_, i) => stranger.request(`g${i}`));
@@ -583,7 +589,11 @@ describe("knocks", () => {
     const extra = guests[MAX_KNOCKS];
     const crowded: boolean[] = [];
     alice.room.crowded.subscribe((c) => crowded.push(c));
-    const free = concat(u64(1), extra?.hs1 as Uint8Array); // without its proof of work
+    const hs1 = extra?.hs1 as Uint8Array;
+    const challenge = stranger.secrets.knockChallenge(hush().utcDay(Date.now()), hs1);
+    let wrong = 1;
+    while (hush().powCheck(challenge, wrong, 12)) wrong++;
+    const free = concat(u64(wrong), hs1); // without its proof of work
     stranger.say(extra?.tag as Uint8Array, Kind.KNOCK, free);
     await settle();
     expect(crowded).toEqual([false]);
