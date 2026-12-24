@@ -1,8 +1,8 @@
 import type { JSX } from "preact";
-import { bootError, ready, view } from "../app/state";
-import { Logo } from "./components/Icons";
+import { bootError, go, ready, view } from "../app/state";
+import { Icon, Logo } from "./components/Icons";
 import { t } from "./i18n";
-import { lazy } from "./lazy";
+import { LoadFailed, lazy } from "./lazy";
 import { applyUpdate, updateReady } from "./pwa";
 import { Ended } from "./screens/Ended";
 import { Home } from "./screens/Home";
@@ -10,14 +10,33 @@ import { Join } from "./screens/Join";
 import { NewConversation } from "./screens/NewConversation";
 import { Passphrase } from "./screens/Passphrase";
 
-const ChatScreen = lazy(() => import("./screens/ChatScreen").then((m) => m.CurrentChatScreen));
-const ContactsScreen = lazy(() => import("./screens/ContactsScreen").then((m) => m.ContactsScreen));
-const IdentityScreen = lazy(() => import("./screens/IdentityScreen").then((m) => m.IdentityScreen));
-const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => m.SettingsScreen));
-const RoomScreen = lazy(() => import("./screens/RoomScreen").then((m) => m.RoomScreen));
-const DropScreen = lazy(() => import("./screens/DropScreen").then((m) => m.DropScreen));
-const DropReceiveScreen = lazy(() =>
-  import("./screens/DropReceiveScreen").then((m) => m.DropReceiveScreen),
+const ChatScreen = lazy(
+  () => import("./screens/ChatScreen"),
+  (m) => m.CurrentChatScreen,
+);
+const ContactsScreen = lazy(
+  () => import("./screens/ContactsScreen"),
+  (m) => m.ContactsScreen,
+);
+const IdentityScreen = lazy(
+  () => import("./screens/IdentityScreen"),
+  (m) => m.IdentityScreen,
+);
+const SettingsScreen = lazy(
+  () => import("./screens/SettingsScreen"),
+  (m) => m.SettingsScreen,
+);
+const RoomScreen = lazy(
+  () => import("./screens/RoomScreen"),
+  (m) => m.RoomScreen,
+);
+const DropScreen = lazy(
+  () => import("./screens/DropScreen"),
+  (m) => m.DropScreen,
+);
+const DropReceiveScreen = lazy(
+  () => import("./screens/DropReceiveScreen"),
+  (m) => m.DropReceiveScreen,
 );
 
 function Screen(): JSX.Element {
@@ -43,6 +62,22 @@ function Screen(): JSX.Element {
       return <DropScreen />;
     case "dropReceive":
       return <DropReceiveScreen />;
+    case "failed":
+      return (
+        <main class="page narrow">
+          <header class="topbar">
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon"
+              onClick={() => go({ name: "home" })}
+              aria-label={t("back")}
+            >
+              <Icon name="arrowLeft" />
+            </button>
+          </header>
+          <LoadFailed retry={v.retry} />
+        </main>
+      );
     case "chat":
       return <ChatScreen />;
     case "ended":

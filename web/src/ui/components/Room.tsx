@@ -83,6 +83,11 @@ export function Knocks(props: { room: RoomConversation }): JSX.Element | null {
           </div>
         </li>
       ))}
+      {room.crowded.value && (
+        <li class="hint center" role="status" data-testid="crowded">
+          {t("knocksCrowded")}
+        </li>
+      )}
     </ul>
   );
 }

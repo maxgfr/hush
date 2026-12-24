@@ -898,12 +898,44 @@ figure.qr-wrap {
   field-sizing: content;
 }
 
+.attach {
+  position: relative;
+}
+.attach .menu {
+  right: auto;
+  left: 0;
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+
 /* Files ----------------------------------------------------------------------------------- */
 .file-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 220px;
+}
+.file-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: min(300px, 74vw);
+}
+.file-group > .btn-ghost {
+  align-self: flex-start;
+  color: inherit;
+}
+.file-list {
+  display: grid;
+  gap: 10px;
+  max-height: 320px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.file-list > li {
+  min-width: 0;
 }
 .file-preview {
   max-width: 100%;
@@ -928,6 +960,10 @@ figure.qr-wrap {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.mine .file-group > .btn-ghost:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+.mine .file-group .faint,
 .mine .file-card .faint {
   color: inherit;
   opacity: 0.75;

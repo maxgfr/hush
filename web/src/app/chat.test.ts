@@ -1,10 +1,14 @@
 import { afterEach, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { signal } from "@preact/signals";
-import { Lane, loadCore } from "../core/wasm";
+import { hush, Lane, loadCore } from "../core/wasm";
+import type { DropSink } from "../drop/seal";
+import { toHex, utf8 } from "../lib/bytes";
 import type { Rendezvous } from "../net/rendezvous";
 import { Chat, type ChatHooks, MAX_ITEMS } from "./chat";
+import type { FileItem } from "./files";
 import type { PeerConn } from "./peer";
-import { CHUNK_SIZE, decodeChat, newId } from "./protocol";
+import { CHUNK_SIZE, decodeChat, encodeChunk, newId } from "./protocol";
+import { pull } from "./pull";
 
 // File hashes run in the WebAssembly core, whichever test file loads first.
 beforeAll(async () => {
@@ -216,5 +220,214 @@ describe("files leave with their message", () => {
     // Late chunks find no download.
     const downloads = (chat as unknown as { downloads: Map<string, unknown> }).downloads;
     expect(downloads.size).toBe(0);
+  });
+});
+
+describe("files that do not come", () => {
+  const TEXT = "0123456789".repeat(CHUNK_SIZE / 5); // two chunks
+  const [one, two] = [utf8(TEXT).slice(0, CHUNK_SIZE), utf8(TEXT).slice(CHUNK_SIZE)];
+  /** What a peer was asked and told about files. */
+  const heard = (p: { sent: { lane: number; data: Uint8Array }[] }) =>
+    p.sent.flatMap((s) => {
+      const m = s.lane === Lane.CHAT ? decodeChat(s.data) : null;
+      return m ? [m.t] : [];
+    });
+  const chunk = (chat: TestChat, peer: PeerConn, id: string, i: number, data: Uint8Array) =>
+    (chat as unknown as { onMessage(p: PeerConn, l: number, d: Uint8Array): void }).onMessage(
+      peer,
+      Lane.FILE,
+      encodeChunk(id, i, data),
+    );
+  const later = (chat: TestChat, seconds: number) => {
+    setSystemTime(new Date(Date.now() + seconds * 1000));
+    chat.tick();
+  };
+
+  async function offered(size = TEXT.length) {
+    const chat = newChat();
+    const bob = fakePeer("bob");
+    chat.peers.value = [bob.peer];
+    const id = newId();
+    const sha256 = toHex(hush().sha256(utf8(TEXT)));
+    await chat.receive(bob.peer, { ...offer(id), size, sha256 });
+    const file = chat.items.value[0]?.file;
+    if (!file) throw new Error("no file");
+    return { chat, bob, id, file };
+  }
+
+  test("one that stands still for a minute is given up, and can be asked for again", async () => {
+    const { chat, bob, id, file } = await offered();
+    chat.download(file);
+    later(chat, 50);
+    chunk(chat, bob.peer, id, 0, one as Uint8Array);
+    later(chat, 50);
+    expect(file.state.value).toBe("downloading"); // it moves
+    later(chat, 11);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(file.state.value).toBe("failed");
+    expect(heard(bob)).toEqual(["file-get", "file-cancel"]);
+
+    chat.download(file);
+    expect(file.state.value).toBe("downloading");
+    expect(file.progress.value).toBe(0);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(heard(bob)).toEqual(["file-get", "file-cancel", "file-get"]);
+    // The end of the first attempt was still on its way; the second one starts over.
+    chunk(chat, bob.peer, id, 1, two as Uint8Array);
+    expect(file.state.value).toBe("downloading");
+    chunk(chat, bob.peer, id, 0, one as Uint8Array);
+    chunk(chat, bob.peer, id, 0, one as Uint8Array);
+    chunk(chat, bob.peer, id, 1, two as Uint8Array);
+    expect(file.state.value).toBe("done");
+    expect(await file.blob?.text()).toBe(TEXT);
+  });
+
+  test("those of a sender who sends them one after the other wait for their turn", async () => {
+    const { chat, bob, id, file } = await offered();
+    const eve = fakePeer("eve");
+    const theirs = async (p: PeerConn) => {
+      const other = newId();
+      const sha256 = toHex(hush().sha256(utf8(TEXT)));
+      await chat.receive(p, { ...offer(other), size: TEXT.length, sha256 });
+      const item = chat.items.value.at(-1)?.file as FileItem;
+      chat.download(item);
+      return { id: other, item };
+    };
+    chat.download(file);
+    const next = await theirs(bob.peer);
+    const elsewhere = await theirs(eve.peer);
+    later(chat, 50);
+    chunk(chat, bob.peer, id, 0, one as Uint8Array);
+    later(chat, 50);
+    expect(next.item.state.value).toBe("downloading");
+    expect(elsewhere.item.state.value).toBe("failed"); // only Bob sends something
+    chunk(chat, bob.peer, id, 1, two as Uint8Array);
+    later(chat, 50);
+    expect(next.item.state.value).toBe("downloading");
+    later(chat, 11);
+    expect(next.item.state.value).toBe("failed");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(heard(bob)).toEqual(["file-get", "file-get", "file-end", "file-cancel"]);
+  });
+
+  test("a small sealed copy waits for the large one before it", async () => {
+    const { chat, bob, file } = await offered(30_000_000);
+    (bob.peer as unknown as { rtc: { isOpen: boolean } }).rtc.isOpen = false;
+    bob.peer.state.value = "relay";
+    await chat.receive(bob.peer, offer(newId()));
+    const small = chat.items.value.at(-1)?.file as FileItem;
+    chat.download(file);
+    chat.download(small);
+    later(chat, 280);
+    expect(small.state.value).toBe("downloading");
+    later(chat, 20);
+    expect(small.state.value).toBe("failed");
+  });
+
+  test("taking everything again really asks again", async () => {
+    const { chat, bob, id, file } = await offered();
+    const saved: Uint8Array[] = [];
+    const sink: DropSink = {
+      begin: async () => {},
+      write: async (d) => void saved.push(d),
+      end: async () => {},
+      close: async () => {},
+      abort: async () => {},
+    };
+    const take = (gone = () => false) => pull(chat, [file], sink, { progress: () => {}, gone });
+    const first = take();
+    const failure = first.catch((e: Error) => e.message);
+    later(chat, 61);
+    expect(await failure).toBe("senderGone");
+    let left = false;
+    const second = take(() => left).catch((e: Error) => e.message);
+    left = true;
+    expect(await second).toBe("senderGone");
+    expect(file.state.value).toBe("failed");
+    const third = take();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(heard(bob).filter((t) => t === "file-get")).toHaveLength(3);
+    chunk(chat, bob.peer, id, 0, one as Uint8Array);
+    chunk(chat, bob.peer, id, 1, two as Uint8Array);
+    await third;
+    expect(saved.reduce((n, d) => n + d.length, 0)).toBe(TEXT.length);
+  });
+
+  test("a sealed copy that never comes is given up too, later when it is large", async () => {
+    const { chat, bob, file } = await offered(30_000_000);
+    (bob.peer as unknown as { rtc: { isOpen: boolean } }).rtc.isOpen = false;
+    bob.peer.state.value = "relay";
+    chat.download(file);
+    later(chat, 280);
+    expect(file.state.value).toBe("downloading"); // 229 s at 128 KiB/s to upload it, and a minute
+    later(chat, 10);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(file.state.value).toBe("failed");
+    expect(heard(bob)).toEqual(["file-drop-req", "file-cancel"]);
+    chat.download(file);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(heard(bob).at(-1)).toBe("file-drop-req");
+  });
+
+  test("every request for one we cannot give is answered", async () => {
+    const chat = newChat();
+    const bob = fakePeer("bob");
+    await chat.receive(bob.peer, { t: "file-drop-req", id: newId() });
+    await chat.receive(bob.peer, { t: "file-get", id: newId() });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(heard(bob)).toEqual(["file-cancel", "file-cancel"]);
+    // Withdrawn while its sealed copy was being uploaded.
+    await chat.sendFile(new File(["x"], "a.txt"));
+    const id = chat.items.value[0]?.id as string;
+    const { dropped } = chat as unknown as { dropped: Map<string, Promise<unknown>> };
+    let uploaded = (_: unknown) => {};
+    dropped.set(id, new Promise((r) => (uploaded = r)));
+    const asked = chat.receive(bob.peer, { t: "file-drop-req", id });
+    await chat.retract(id);
+    uploaded({
+      locator: { header: new Uint8Array(32), servers: ["x.y"] },
+      key: new Uint8Array(32),
+    });
+    await asked;
+    await new Promise((r) => setTimeout(r, 5));
+    expect(heard(bob)).toEqual(["file-cancel", "file-cancel", "file-cancel"]);
+    dropped.clear();
+  });
+
+  test("a sender stops when the other side gives up, and starts over when asked again", async () => {
+    const chat = newChat();
+    const bob = fakePeer("bob");
+    chat.peers.value = [bob.peer];
+    await chat.sendFile(new File([new Uint8Array(CHUNK_SIZE * 20)], "a.bin"));
+    const id = chat.items.value[0]?.id as string;
+    const chunks = () =>
+      bob.sent
+        .filter((s) => s.lane === Lane.FILE)
+        .map((s) => new DataView(s.data.buffer, s.data.byteOffset).getUint32(17));
+    const first = chat.receive(bob.peer, { t: "file-get", id });
+    while (chunks().length < 3) await new Promise((r) => setTimeout(r, 1));
+    await chat.receive(bob.peer, { t: "file-cancel", id });
+    const second = chat.receive(bob.peer, { t: "file-get", id });
+    await Promise.all([first, second]);
+    const all = chunks();
+    expect(all.filter((i) => i === 0)).toHaveLength(2);
+    const again = all.lastIndexOf(0);
+    expect(again).toBeLessThan(10);
+    expect(all.slice(again)).toEqual(Array.from({ length: 20 }, (_, i) => i));
+    expect(heard(bob)).not.toContain("file-cancel"); // it would stop the new attempt
+  });
+
+  test("one of ours that cannot be read says so, and nobody is offered it", async () => {
+    const chat = newChat();
+    const bob = fakePeer("bob");
+    chat.peers.value = [bob.peer];
+    const broken = new File(["x"], "gone.txt");
+    broken.stream = () => {
+      throw new Error("NotReadableError");
+    };
+    expect(chat.sendFile(broken)).rejects.toThrow("NotReadableError");
+    await chat.sendFile(new File(["y"], "here.txt"));
+    expect(chat.items.value.map((i) => i.file?.state.value)).toEqual(["failed", "sent"]);
+    expect(heard(bob)).toEqual(["file"]);
   });
 });

@@ -23,6 +23,7 @@ import { openSink } from "../drop/save";
 import {
   type DropEntry,
   type DropManifest,
+  type DropSink,
   deleteDrop,
   download,
   fetchHeader,
@@ -37,6 +38,7 @@ import { equalBytes, fromB64u, fromHex } from "../lib/bytes";
 import type { Chat } from "./chat";
 import { Conversation } from "./conversation";
 import type { FileItem } from "./files";
+import { pull } from "./pull";
 import { blossomServers } from "./settings";
 import { myName, rendezvous } from "./state";
 import { type Contact, ensureIdentity, identity } from "./store";
@@ -557,7 +559,7 @@ export class IncomingDrop {
       const offers = this.peerOffers();
       if (this.conv && offers) {
         this.source.value = "p2p";
-        await this.viaPeer(this.conv, offers, sink, total);
+        await this.viaPeer(this.conv, offers, sink);
       } else if (this.opener && this.locator) {
         this.source.value = "copy";
         await download(
@@ -612,67 +614,11 @@ export class IncomingDrop {
   }
 
   /** Peer to peer, one file after the other, in the manifest's order. */
-  private async viaPeer(
-    conv: Chat,
-    offers: FileItem[],
-    sink: Awaited<ReturnType<typeof openSink>>,
-    total: number,
-  ): Promise<void> {
-    let before = 0;
-    for (const [i, item] of offers.entries()) {
-      conv.download(item, true);
-      await new Promise<void>((resolve, reject) => {
-        let last = item.progress.value;
-        let lastAt = Date.now();
-        let settled = false;
-        const finish = (error?: Error) => {
-          if (settled) return;
-          settled = true;
-          clearInterval(timer);
-          stop();
-          if (error) reject(error);
-          else resolve();
-        };
-        const timer = setInterval(() => {
-          if (this.closed || !this.online.value || Date.now() - lastAt > 30_000)
-            finish(new Error("senderGone"));
-        }, 500);
-        const stop = effect(() => {
-          const s = item.state.value;
-          const progress = item.progress.value;
-          if (progress !== last) {
-            last = progress;
-            lastAt = Date.now();
-          }
-          this.progress.value = total ? (before + progress * item.size) / total : 1;
-          if (s === "done")
-            queueMicrotask(() => {
-              finish();
-            });
-          if (s === "failed")
-            queueMicrotask(() => {
-              finish(new Error("p2p"));
-            });
-        });
-      });
-      const blob = item.blob;
-      if (!blob) throw new Error("p2p");
-      await sink.begin(i, {
-        path: item.path ?? item.name,
-        size: item.size,
-        mime: item.mime,
-        sha256: fromHex(item.sha256),
-      });
-      const reader = blob.stream().getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        await sink.write(value);
-      }
-      await sink.end();
-      before += item.size;
-    }
-    await sink.close();
+  private async viaPeer(conv: Chat, offers: FileItem[], sink: DropSink): Promise<void> {
+    await pull(conv, offers, sink, {
+      progress: (p) => (this.progress.value = p),
+      gone: () => this.closed || !this.online.value,
+    });
     this.unacknowledged = offers;
   }
 

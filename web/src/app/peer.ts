@@ -14,6 +14,8 @@ export type PeerState = "connecting" | "direct" | "relay" | "closed";
 /** After this long without a direct link, frames go through the relays. */
 const DIRECT_TIMEOUT_MS = 20_000;
 const POLL_MS = 10_000;
+/** Nothing heard from a peer for this long, without a direct link: it is away. */
+const AWAY_MS = 3 * 60_000;
 
 export interface PeerHandlers {
   onMessage(peer: PeerConn, lane: number, data: Uint8Array): void;
@@ -32,6 +34,10 @@ export class PeerConn {
   private readonly signal: Channel;
   private readonly timers: ReturnType<typeof setTimeout>[] = [];
   private closed = false;
+  /** Its last authenticated frame, or the moment its direct link was lost if that is later. */
+  private heardAt = Date.now();
+  /** The last frame that left for it. */
+  sentAt = Date.now();
   /**
    * Frames sealed before any path worked, sent once one does. Relayed right away, they could
    * reach a peer not yet listening on the session's channel (it finishes the handshake last):
@@ -90,12 +96,23 @@ export class PeerConn {
     if (!this.closed && this.state.value === "direct") this.setState("relay");
   }
 
+  /** Since when it has been silent. One with a direct link never is: losing the link says it. */
+  silentSince(now: number): number {
+    return this.state.value === "direct" ? now : this.heardAt;
+  }
+
+  /** It may be gone without a word, or be a phone that sleeps. */
+  isAway(now: number): boolean {
+    return now - this.silentSince(now) >= AWAY_MS;
+  }
+
   get isVerified(): boolean {
     return this.verifiedByMe.value && this.verifiedByPeer.value;
   }
 
   private setState(s: PeerState): void {
     if (this.state.value === s) return;
+    if (this.state.value === "direct") this.heardAt = Date.now();
     this.state.value = s;
     if (s === "direct" || s === "relay") {
       const held = this.queued.splice(0);
@@ -121,6 +138,7 @@ export class PeerConn {
       this.queued.push({ lane, frame });
       return;
     }
+    this.sentAt = Date.now();
     if (this.rtc?.isOpen) {
       try {
         await this.rtc.send(lane, frame);
@@ -142,6 +160,9 @@ export class PeerConn {
     } catch {
       return; // forged, replayed or out of window: dropped silently
     }
+    // One held for the next epoch opens to nothing: it is not authenticated yet.
+    if (opened.messages.length || opened.replies.length || opened.rekeyed)
+      this.heardAt = Date.now();
     for (const r of opened.replies) void this.sendFrame(r.lane, r.frame);
     for (const m of opened.messages) this.handlers.onMessage(this, m.lane, m.data);
     if (opened.closed) this.shutdown(true);
@@ -155,6 +176,16 @@ export class PeerConn {
     // Give the farewell a moment to leave before tearing the link down.
     setTimeout(() => this.shutdown(false), 300);
     this.closed = true;
+  }
+
+  /** The page is going away: the farewell leaves at once, by every path, or never. */
+  farewell(): void {
+    if (this.closed) return;
+    this.closed = true;
+    const bye = this.session.close();
+    if (!bye) return;
+    if (this.rtc?.isOpen) void this.rtc.send(Lane.CTRL, bye).catch(() => {});
+    this.rendezvous.send(this.signal, Kind.SESSION, bye);
   }
 
   /** Drops a superseded local session without sending a farewell. */

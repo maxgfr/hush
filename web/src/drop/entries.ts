@@ -16,6 +16,17 @@ export interface DropEntry {
 export const MAX_TOTAL = 4 * 1024 ** 3;
 export const MAX_FILES = 4096;
 
+/** `path`, numbered if `seen` has it already (whatever the case), and added to it. */
+export function distinctPath(path: string, seen: Set<string>): string {
+  const dot = path.lastIndexOf(".");
+  const [stem, ext] =
+    dot > path.lastIndexOf("/") + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
+  let next = path;
+  for (let n = 2; seen.has(next.toLowerCase()); n++) next = `${stem} (${n})${ext}`;
+  seen.add(next.toLowerCase());
+  return next;
+}
+
 /** Makes paths valid and distinct (two dropped files may share a name). */
 function finish(entries: DropEntry[]): DropEntry[] {
   const core = hush();
@@ -33,12 +44,7 @@ function finish(entries: DropEntry[]): DropEntry[] {
       return c < 0x20 || (c >= 0x7f && c <= 0x9f) || UNSAFE.has(c) ? "_" : ch;
     }).join("");
     if (!path || !core.dropValidPath(path)) path = e.file.name.replace(/[/\\]/g, "_") || "file";
-    const dot = path.lastIndexOf(".");
-    const [stem, ext] =
-      dot > path.lastIndexOf("/") + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
-    for (let n = 2; seen.has(path.toLowerCase()); n++) path = `${stem} (${n})${ext}`;
-    seen.add(path.toLowerCase());
-    out.push({ file: e.file, path });
+    out.push({ file: e.file, path: distinctPath(path, seen) });
   }
   return out;
 }

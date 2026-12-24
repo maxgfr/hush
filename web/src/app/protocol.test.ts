@@ -94,6 +94,32 @@ describe("application protocol", () => {
     expect(decodeHello(json({ v: 2 }))).toBeNull();
   });
 
+  test("a request to enter a room is dated and names its sender", () => {
+    const tag = "AbC-_".repeat(4).concat("Aw");
+    const asked = { v: 1, name: "Bob", at: 1_766_600_000_000, tag };
+    expect(decodeHello(json(asked))).toEqual(asked as never);
+    for (const bad of [{ at: "1766600000000" }, { at: 1.5 }, { at: -1 }, { at: null }])
+      expect(decodeHello(json({ ...asked, ...bad }))?.at).toBeUndefined();
+    for (const bad of [tag.slice(1), `${tag}A`, `${tag.slice(1)}=`, 7, null])
+      expect(decodeHello(json({ ...asked, tag: bad }))?.tag).toBeUndefined();
+  });
+
+  test("the end of shared files says how many are missing", () => {
+    const end = { t: "shared", more: false };
+    expect(decodeChat(json({ ...end, more: true }))).toEqual({ t: "shared", more: true });
+    expect(decodeChat(json(end))).toEqual(end as never);
+    for (const missing of [1, 4096])
+      expect(decodeChat(json({ ...end, missing }))).toEqual({ ...end, missing } as never);
+    for (const missing of [0, 4097, 1.5, -1, "2", null])
+      expect(decodeChat(json({ ...end, missing }))).toEqual(end as never);
+    expect(decodeChat(json({ t: "shared" }))).toBeNull();
+  });
+
+  test("a message this version does not know is ignored", () => {
+    expect(decodeChat(json({ t: "later", more: true }))).toBeNull();
+    expect(decodeCtrl(json({ t: "later", more: true }))).toBeNull();
+  });
+
   test("file chunks round-trip", () => {
     const id = newId();
     const c = decodeChunk(encodeChunk(id, 7, new Uint8Array([1, 2, 3])));

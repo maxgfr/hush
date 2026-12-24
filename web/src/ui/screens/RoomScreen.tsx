@@ -1,6 +1,7 @@
 import type { JSX } from "preact";
 import { findRoom } from "../../app/room-flow";
-import { go, view } from "../../app/state";
+import { go, openLink, view } from "../../app/state";
+import { hush } from "../../core/wasm";
 import { Icon } from "../components/Icons";
 import { t } from "../i18n-room";
 
@@ -30,8 +31,16 @@ export function RoomScreen(): JSX.Element {
               <h2>{t("nobody", { id: v.id })}</h2>
             </div>
             <p class="hint">{t("nobodyHint")}</p>
+            <p class="hint">{t("askAnywayHint")}</p>
             <div class="row">
-              <button type="button" class="btn btn-primary" onClick={() => void findRoom(v.id)}>
+              <button
+                type="button"
+                class="btn btn-primary"
+                onClick={() => openLink(hush().roomFragment(v.id, false))}
+              >
+                {t("askAnyway")}
+              </button>
+              <button type="button" class="btn" onClick={() => void findRoom(v.id)}>
                 {t("tryAgain")}
               </button>
               <button type="button" class="btn" onClick={() => go({ name: "new", room: v.id })}>

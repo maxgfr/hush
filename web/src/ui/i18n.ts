@@ -64,6 +64,11 @@ const fr = {
   noCamera: "Caméra indisponible. Collez plutôt le lien ou le code.",
   join: "Rejoindre",
   invalidLink: "Ce n'est ni un lien valide, ni l'ID d'un salon.",
+  loadFailed: "Le chargement a échoué. Vérifiez votre connexion, puis réessayez.",
+  tryAgain: "Réessayer",
+  replaceConfirm:
+    "Une autre conversation est en cours. La quitter pour continuer ? Ses clés et ses messages seront effacés de cet appareil.",
+  backToConversation: "Revenir à la conversation",
   resumeUnavailable: "La conversation ne peut plus être reprise. Demandez un nouveau lien.",
   outdatedLink: "Ce lien vient d'une ancienne version de hush. Demandez-en un nouveau.",
   expiredLink: "Ce lien a expiré.",
@@ -293,6 +298,11 @@ const en: Record<Key, string> = {
   noCamera: "Camera unavailable. Paste the link or code instead.",
   join: "Join",
   invalidLink: "This is neither a valid link nor a room ID.",
+  loadFailed: "Loading failed. Check your connection, then try again.",
+  tryAgain: "Try again",
+  replaceConfirm:
+    "Another conversation is still running. Leave it to continue? Its keys and messages are erased from this device.",
+  backToConversation: "Back to the conversation",
   resumeUnavailable: "This conversation can no longer be resumed. Ask for a new link.",
   outdatedLink: "This link comes from an older version of hush. Ask for a new one.",
   expiredLink: "This link has expired.",

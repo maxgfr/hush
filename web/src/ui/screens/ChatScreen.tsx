@@ -1,21 +1,25 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Chat, ChatItem } from "../../app/chat";
+import { type Chat, type ChatItem, MAX_ITEMS } from "../../app/chat";
 import { ContactChat } from "../../app/contacts";
 import { Conversation } from "../../app/conversation";
 import type { PeerConn } from "../../app/peer";
 import { RoomConversation } from "../../app/room";
 import { contactsManager, go, manualOpen, view } from "../../app/state";
 import { vaultState } from "../../app/store";
-import { entriesFromDrop } from "../../drop/entries";
+import { type DropEntry, entriesFromDrop, entriesFromFiles, MAX_FILES } from "../../drop/entries";
 import { toHex } from "../../lib/bytes";
 import { FileCard } from "../components/FileCard";
+import { FileGroup, gatherFiles } from "../components/FileGroup";
 import { Icon } from "../components/Icons";
 import { ManualPanel } from "../components/ManualPanel";
+import { useMenu } from "../components/Menu";
 import { Knocks, RoomWaiting, ShareRoom } from "../components/Room";
 import { ShareLink } from "../components/ShareLink";
 import { Verify } from "../components/Verify";
 import { TTL_SECONDS, t, ttlLabel } from "../i18n";
+import { t as tFiles } from "../i18n-drop";
+import { t as tRoom } from "../i18n-room";
 
 const time = (ts: number) =>
   new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -133,9 +137,23 @@ function ContactOffers(props: { chat: Chat }): JSX.Element | null {
   );
 }
 
-function Composer(props: { chat: Chat }): JSX.Element {
+/** Folders keep their structure: each file is offered under its relative path. */
+async function sendEntries(chat: Chat, entries: DropEntry[]): Promise<void> {
+  for (const e of entries)
+    await chat.sendFile(e.file, e.path.includes("/") ? e.path : undefined).catch(() => {});
+}
+
+const canPickFolders = "webkitdirectory" in HTMLInputElement.prototype;
+
+function Composer(props: { chat: Chat; onFiles: (entries: DropEntry[]) => void }): JSX.Element {
   const [text, setText] = useState("");
   const file = useRef<HTMLInputElement>(null);
+  const menu = useMenu();
+  const pick = (folder: boolean) => {
+    menu.setOpen(false);
+    file.current?.toggleAttribute("webkitdirectory", folder);
+    file.current?.click();
+  };
   const send = () => {
     if (!text.trim()) return;
     void props.chat.sendText(text);
@@ -156,18 +174,38 @@ function Composer(props: { chat: Chat }): JSX.Element {
         hidden
         onChange={(e) => {
           const input = e.target as HTMLInputElement;
-          for (const f of Array.from(input.files ?? [])) void props.chat.sendFile(f);
+          props.onFiles(entriesFromFiles(input.files ?? []));
           input.value = "";
         }}
       />
-      <button
-        type="button"
-        class="btn btn-ghost btn-icon"
-        onClick={() => file.current?.click()}
-        aria-label={t("attach")}
-      >
-        <Icon name="attach" />
-      </button>
+      <div class="attach">
+        <button
+          type="button"
+          class="btn btn-ghost btn-icon"
+          ref={menu.button}
+          onClick={() => (canPickFolders ? menu.setOpen(!menu.open) : pick(false))}
+          aria-label={t("attach")}
+          {...(canPickFolders ? { "aria-haspopup": "menu", "aria-expanded": menu.open } : {})}
+        >
+          <Icon name="attach" />
+        </button>
+        {menu.open && (
+          <div class="menu card" role="menu" ref={menu.box}>
+            {[false, true].map((folder) => (
+              <button
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                key={folder}
+                onClick={() => pick(folder)}
+              >
+                <Icon name={folder ? "folder" : "file"} />
+                {tFiles(folder ? "pickFolder" : "pickFiles")}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       <textarea
         rows={1}
         dir="auto"
@@ -176,7 +214,7 @@ function Composer(props: { chat: Chat }): JSX.Element {
           const files = Array.from(e.clipboardData?.files ?? []);
           if (files.length === 0) return;
           e.preventDefault();
-          for (const f of files) void props.chat.sendFile(f);
+          for (const f of files) props.chat.sendFile(f).catch(() => {}); // the item says it failed
         }}
         placeholder={t("messagePlaceholder")}
         aria-label={t("messagePlaceholder")}
@@ -207,9 +245,7 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
   const body = useRef<HTMLDivElement>(null);
   /** The end of the conversation is in view: new messages keep it there. */
   const atEnd = useRef(true);
-  const [menu, setMenu] = useState(false);
-  const menuButton = useRef<HTMLButtonElement>(null);
-  const menuBox = useRef<HTMLDivElement>(null);
+  const { open: menu, setOpen: setMenu, button: menuButton, box: menuBox } = useMenu();
   const [inviting, setInviting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -219,12 +255,15 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
   const room = chat instanceof RoomConversation ? chat : null;
   const contact = chat instanceof ContactChat ? chat.contact : null;
 
+  const open = peers.length > 0;
   const last = items.at(-1);
   // Someone at the door counts too: they wait for an answer.
   const unread = chat.unread.value;
   const waiting = unread + (room?.knocks.value.length ?? 0);
 
   useEffect(() => {
+    // Alone, the way in is what matters, not the files shared below it.
+    if (last && room?.isShared(last.id) && !open) return;
     // Someone reading further up is not pulled down, except by a message of their own.
     if (atEnd.current || last?.from === null)
       list.current?.lastElementChild?.scrollIntoView({ block: "end" });
@@ -247,24 +286,33 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
     };
   }, [waiting]);
 
-  useEffect(() => {
-    if (!menu) return;
-    menuBox.current?.querySelector("button")?.focus();
-    const close = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      setMenu(false);
-      menuButton.current?.focus();
-    };
-    document.addEventListener("keydown", close);
-    return () => document.removeEventListener("keydown", close);
-  }, [menu]);
-
   const title = chat.group
     ? t("members", { n: peers.length + 1 })
     : contact?.name || peers[0]?.name.value || t("them");
 
   const end = () => {
-    if (peers.length === 0 || confirm(t("endConfirm"))) chat.end();
+    const ask = room?.sharing
+      ? tRoom("leaveSharing")
+      : peers.length === 0
+        ? null
+        : room
+          ? tRoom("leaveRoom")
+          : t("endConfirm");
+    if (!ask || confirm(ask)) chat.end();
+  };
+
+  /** Someone at the door of a room has nobody to give files to, nor any say in who enters. */
+  const takesFiles = () => !chat.isFinished && (!room || room.isMember());
+
+  const sendFiles = (entries: DropEntry[]) => {
+    if (!entries.length || !takesFiles()) return;
+    // Beyond that, the first ones would be forgotten before anyone takes them.
+    const max = room ? MAX_FILES : MAX_ITEMS;
+    // Nobody is there yet: the files wait for whoever enters, like those a room is opened with.
+    const wait = room && !room.peers.value.some((p) => p.state.value !== "closed");
+    if (wait && room.canShare(entries.length)) void room.share(entries, 0);
+    else if (wait || entries.length > max) setNote(tFiles("tooManyFiles", { n: max }));
+    else void sendEntries(chat, entries);
   };
 
   const save = async (peer: PeerConn) => {
@@ -286,12 +334,11 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
     );
   };
 
-  const open = peers.length > 0;
   return (
     <main
       class={`chat${dragging ? " drag-over" : ""}`}
       onDragOver={(e) => {
-        if (!e.dataTransfer?.types.includes("Files") || chat.isFinished) return;
+        if (!e.dataTransfer?.types.includes("Files") || !takesFiles()) return;
         e.preventDefault();
         setDragging(true);
       }}
@@ -301,12 +348,7 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        // Folders keep their structure: each file is offered under its relative path.
-        if (e.dataTransfer)
-          void entriesFromDrop(e.dataTransfer).then((entries) => {
-            for (const en of entries)
-              void chat.sendFile(en.file, en.path.includes("/") ? en.path : undefined);
-          });
+        if (e.dataTransfer) void entriesFromDrop(e.dataTransfer).then(sendFiles);
       }}
     >
       <header class={room ? "chat-head in-room" : "chat-head"}>
@@ -473,12 +515,16 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
           </p>
         )}
         <ol class="messages" ref={list} aria-live="polite">
-          {items.map((i) => (
-            <Message key={i.id} chat={chat} item={i} />
-          ))}
+          {(room ? gatherFiles(room, items) : items).map((i) =>
+            Array.isArray(i) ? (
+              <FileGroup key={i[0]?.id} chat={chat} items={i} />
+            ) : (
+              <Message key={i.id} chat={chat} item={i} />
+            ),
+          )}
         </ol>
       </div>
-      {open && <Composer chat={chat} />}
+      {open && <Composer chat={chat} onFiles={sendFiles} />}
     </main>
   );
 }

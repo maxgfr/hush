@@ -1,11 +1,13 @@
 /** Finding, opening and entering named rooms from the screens (loaded on first use). */
 import { hush, linkInfo, normalizePassphrase, type RoomRoot } from "../core/wasm";
+import type { DropEntry } from "../drop/entries";
 import type { ConversationRoute } from "./resume";
 import { probeRoom, RoomConversation, type RoomEntry } from "./room";
 import { settings } from "./settings";
 import {
   endRestoring,
   linkHooks,
+  makeWay,
   manualCodes,
   myName,
   openLink,
@@ -50,25 +52,28 @@ export async function findRoom(id: string): Promise<void> {
 /**
  * Opens a room, unless someone is already in one of that id: then nothing happens, and the result
  * says how that one is entered. `stopped` tells whether the user went elsewhere.
+ * `takeFiles` gives, once the room is open, files to offer to whoever enters while this page is
+ * open. The message timer does not apply to them.
  */
 export async function openRoom(
-  opts: { id: string; passphrase?: string; ttl: number },
+  opts: { id: string; passphrase?: string; ttl: number; takeFiles?: () => DropEntry[] },
   stopped: () => boolean,
 ): Promise<RoomEntry | null> {
   await painted();
   if (stopped()) return null;
   const root = rootOf(opts.id);
   const entry = await probeRoom(rendezvous(), root, { stopped });
-  if (entry || stopped()) return entry;
+  if (entry || stopped() || !makeWay()) return entry;
   manualCodes.value = [];
-  showChat(
-    RoomConversation.start(
-      rendezvous(),
-      root,
-      { ...opts, role: "creator", name: myName },
-      linkHooks(),
-    ),
+  const room = RoomConversation.start(
+    rendezvous(),
+    root,
+    { ...opts, role: "creator", name: myName },
+    linkHooks(),
   );
+  const files = opts.takeFiles?.();
+  showChat(room);
+  if (files) void room.share(files, 0);
   return null;
 }
 

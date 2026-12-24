@@ -1,7 +1,7 @@
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
 import { contactLabel } from "../../app/contacts";
-import { contactsManager, go, myName, showChat } from "../../app/state";
+import { contactsManager, go, makeWay, myName, running, showChat } from "../../app/state";
 import {
   type Contact,
   contacts,
@@ -73,7 +73,7 @@ function ContactRow(props: { c: Contact }): JSX.Element {
         class="contact-main"
         onClick={() => {
           const live = book.chatWith(c.key);
-          if (live) showChat(live);
+          if (live && makeWay()) showChat(live);
         }}
         disabled={!chat?.connected.value}
       >
@@ -140,8 +140,8 @@ function AddById(): JSX.Element {
     e.preventDefault();
     try {
       const chat = await contactsManager().addById(id, (s) => setState(s));
-      if (chat) showChat(chat);
-      else setState("notfound");
+      if (!chat) setState("notfound");
+      else if (makeWay()) showChat(chat);
     } catch {
       setState("invalid");
     }
@@ -202,12 +202,13 @@ function Requests(): JSX.Element | null {
             <button
               type="button"
               class="btn btn-small btn-primary"
-              onClick={() =>
+              onClick={() => {
+                if (!makeWay()) return;
                 void r.accept().then(() => {
                   const chat = contactsManager().strangers.value.at(-1);
                   if (chat) showChat(chat);
-                })
-              }
+                });
+              }}
             >
               {t("accept")}
             </button>
@@ -225,15 +226,16 @@ export function ContactsScreen(): JSX.Element {
   const [eraseFailed, setEraseFailed] = useState(false);
   const unlocked = vaultState.value === "unlocked";
   const list = [...contacts.value].sort((a, b) => contactLabel(a).localeCompare(contactLabel(b)));
+  // Someone came to unlock the vault, from a conversation that goes on meanwhile.
+  const chat = running();
+  const leave = () => {
+    const still = running();
+    go(still ? { name: "chat", chat: still } : { name: "home" });
+  };
   return (
     <main class="page narrow">
       <header class="topbar">
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon"
-          onClick={() => go({ name: "home" })}
-          aria-label={t("back")}
-        >
+        <button type="button" class="btn btn-ghost btn-icon" onClick={leave} aria-label={t("back")}>
           <Icon name="arrowLeft" />
         </button>
         <h1 class="title">{t("contacts")}</h1>
@@ -253,6 +255,12 @@ export function ContactsScreen(): JSX.Element {
           <span />
         )}
       </header>
+      {chat && (
+        <button type="button" class="btn" onClick={leave}>
+          <Icon name="arrowLeft" size={18} />
+          {t("backToConversation")}
+        </button>
+      )}
       {!unlocked ? (
         <VaultGate />
       ) : (

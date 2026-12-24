@@ -67,7 +67,10 @@ export function newFileItem(
   };
 }
 
-/** Streams one of our files to a peer that asked for it, while `keep()` says it still exists. */
+/**
+ * Streams one of our files to a peer that asked for it, and throws when `keep()` says it does not
+ * exist any more.
+ */
 export async function streamFile(
   file: Blob,
   id: string,
@@ -76,7 +79,7 @@ export async function streamFile(
 ): Promise<void> {
   let index = 0;
   for (let off = 0; off < file.size; off += CHUNK_SIZE) {
-    if (!keep()) return;
+    if (!keep()) throw new Error("gone");
     const chunk = new Uint8Array(await file.slice(off, off + CHUNK_SIZE).arrayBuffer());
     await peer.send(Lane.FILE, encodeChunk(id, index++, chunk));
   }
@@ -85,22 +88,36 @@ export async function streamFile(
 /** Image types shown inline (never SVG: it can carry script). */
 export const PREVIEWABLE = /^image\/(png|jpeg|gif|webp|avif)$/;
 
+/** Files asked of a peer that sends none of them for this long are given up. */
+export const STALL_MS = 60_000;
+
 /** Collects the chunks of a download and verifies the result. */
 export class Download {
-  private readonly parts: Uint8Array[] = [];
-  private readonly hash = sha256Stream();
+  private parts: Uint8Array[] = [];
+  private hash = sha256Stream();
   private received = 0;
   private next = 0;
+  /** When it was asked for. */
+  readonly at = Date.now();
 
   constructor(
     readonly item: FileItem,
     readonly acknowledge = true,
   ) {
     item.state.value = "downloading";
+    item.progress.value = 0;
   }
 
   /** Returns true once complete (verified or failed). */
   add(index: number, data: Uint8Array): boolean {
+    // Asked for again: chunks of the attempt we gave up can still arrive before the new ones.
+    if (this.next === 0 && index !== 0) return false;
+    if (this.next > 0 && index === 0) {
+      this.parts = [];
+      this.hash.free();
+      this.hash = sha256Stream();
+      this.received = this.next = 0;
+    }
     if (index !== this.next || this.received + data.length > this.item.size) {
       this.fail();
       return true;

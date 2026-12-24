@@ -29,7 +29,8 @@ export function FileCard(props: { chat: Chat; file: FileItem }): JSX.Element {
             {f.delivered.value && ` · ${t("delivered")} ✓`}
           </span>
         </div>
-        {state === "offered" && (
+        {(state === "offered" ||
+          (state === "failed" && f.owner && f.owner.state.value !== "closed")) && (
           <button type="button" class="btn btn-small" onClick={() => props.chat.download(f)}>
             <Icon name="download" size={16} />
             {t("download")}

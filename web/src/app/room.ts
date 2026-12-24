@@ -9,7 +9,7 @@
  * Anything on the channel may come from a stranger: what it can make us keep is bounded, and
  * nothing that costs us (a connection, our addresses in an HS2) happens before the approval.
  */
-import { signal } from "@preact/signals";
+import { computed, signal } from "@preact/signals";
 import {
   type EstablishedResult,
   hush,
@@ -19,13 +19,15 @@ import {
   type OpenedEnvelope,
   type RoomRoot,
 } from "../core/wasm";
+import { type DropEntry, MAX_FILES } from "../drop/entries";
 import { concat, equalBytes, readU64, toB64u, toHex, u64 } from "../lib/bytes";
 import type { Rendezvous } from "../net/rendezvous";
 import { t } from "../ui/i18n-room";
-import type { ChatHooks, Pending } from "./chat";
+import { type ChatHooks, type ChatItem, MAX_ITEMS, type Pending } from "./chat";
 import { Conversation, GROUP_RESENDS, MAX_GROUP } from "./conversation";
+import { type FileItem, fileOffer, hashFile } from "./files";
 import type { PeerConn } from "./peer";
-import { decodeHello, encodeJson } from "./protocol";
+import { decodeHello, encodeJson, type HelloPayload } from "./protocol";
 
 const LOOKUP_MS = 2000;
 const LOOKUP_TRIES = 3;
@@ -37,8 +39,18 @@ const KNOCK_MS = 30_000;
 /** Decisions remembered, and for how long. The oldest go first, whoever they come from. */
 const MAX_DECISIONS = 64;
 const DECISION_MS = 5 * 60_000;
+/** With a passphrase: how far the clock of a request may be from ours, and when a guest renews it. */
+const REQUEST_MS = 10 * 60_000;
+const RENEW_MS = 5 * 60_000;
+/** With a passphrase: requests that were used, remembered longer than they could be sent again. */
+export const MAX_USED = 1024;
+const USED_MS = 2 * REQUEST_MS;
+/** Without a direct link, a member hears from us at least this often. */
+const ALIVE_MS = 60_000;
 /** A refused guest still knocking missed our TAKEN: it is told again, at most this often. */
 const TAKEN_MS = 5000;
+/** A direct link may open on the other side a moment after ours, which loses what we send first. */
+const SETTLE_MS = 500;
 
 /** How a room is entered. */
 export type RoomEntry = "passphrase" | "approval";
@@ -48,11 +60,13 @@ export interface Knock {
   /** H(HS1), base64url: what an approval is about. */
   digest: string;
   name: string;
-  /** Someone in the room (or their connection that was lost) already goes by that name. */
+  /** Someone in the room (or their connection that was lost), or at its door, has that name too. */
   sameName: boolean;
 }
 
-interface WaitingKnock extends Knock {
+interface WaitingKnock {
+  digest: string;
+  name: string;
   /** Its HS1, under the first tag that sent it: the one we would answer. */
   hs1: OpenedEnvelope;
   last: number;
@@ -63,6 +77,8 @@ interface Decision {
   verdict: "admit" | "refuse" | "entered";
   /** Our own user decided it. Only those are told to newcomers (see `addPeer`). */
   ours: boolean;
+  /** When it was decided, and until when it is remembered. */
+  at: number;
   until: number;
   /** The tag it holds for, once its knock came. */
   tag?: Uint8Array;
@@ -70,6 +86,17 @@ interface Decision {
   by?: string;
   /** When we last told them that we refused. */
   told?: number;
+}
+
+/** What a member was offered of the files shared under the id. */
+interface Desk {
+  offered: Set<string>;
+  /** It was told that more files come, and how many could not be read. */
+  more: boolean;
+  missing: number;
+  /** Offers are being sent, and the list changed since. */
+  busy: boolean;
+  again: boolean;
 }
 
 const digestOf = (hs1: Uint8Array): string => toB64u(hush().sha256(hs1));
@@ -111,16 +138,51 @@ export async function probeRoom(
 export class RoomConversation extends Conversation {
   readonly entry: RoomEntry = this.fragment.endsWith(".p") ? "passphrase" : "approval";
   /** Who is asking to enter, oldest first. */
-  readonly knocks = signal<Knock[]>([]);
+  readonly knocks = computed<Knock[]>(() => {
+    const list = this.atDoor.value;
+    return list.map(({ digest, name }) => ({
+      digest,
+      name,
+      sameName:
+        !!name &&
+        (this.uniqueName(name, null) !== name ||
+          list.some((k) => k.digest !== digest && k.name.toLowerCase() === name.toLowerCase())),
+    }));
+  });
+  /** Others knocked while the list was full: they are not shown, and keep knocking. */
+  readonly crowded = signal(false);
+  private crowdedAt = 0;
+  private readonly atDoor = signal<WaitingKnock[]>([]);
   private readonly waiting = new Map<string, WaitingKnock>();
   private readonly decisions = new Map<string, Decision>();
+  /** With a passphrase: the requests that led to a session, and until when that matters. */
+  private readonly used = new Map<string, number>();
+  /** Our own user locked the room, and nobody unlocked it since. */
+  private weLocked = false;
+  private askedAt = 0;
   /** Let in once: we belong to the room from then on, even alone in it. */
   private entered = false;
   private sendsInside = 0;
   private knock: { day: number; body: Uint8Array } | null = null;
   private lastHere = 0;
+  /** Files offered to whoever enters, by id, and which of them each peer was offered. */
+  private readonly shared = new Map<string, ChatItem & { file: FileItem }>();
+  private readonly desks = new WeakMap<PeerConn, Desk>();
+  /** How many files each member said it could not read. */
+  private readonly missing = new WeakMap<PeerConn, number>();
+  private readonly warn = (e: Event) => {
+    if (this.sharing) e.preventDefault();
+  };
+  /**
+   * A room is not resumed after a reload: without a word, we would stay in it for the others, next
+   * to ourselves once back. A page kept in the browser's cache is still in.
+   */
+  private readonly leave = (e: Event) => {
+    if (!(e as PageTransitionEvent).persisted) for (const p of this.peers.value) p.farewell();
+  };
   private readonly unwatch = this.locked.subscribe((locked) => {
     if (locked) this.dropKnocks();
+    else this.weLocked = false;
   });
 
   /**
@@ -145,6 +207,7 @@ export class RoomConversation extends Conversation {
     );
     const c = new RoomConversation(fragment, secrets, opts.role, rendezvous, opts.name, hooks);
     c.ttl.value = opts.ttl ?? 0;
+    addEventListener("pagehide", c.leave);
     if (opts.role === "joiner") c.startJoin();
     return c;
   }
@@ -154,7 +217,163 @@ export class RoomConversation extends Conversation {
   }
 
   // ----------------------------------------------------------------------------------------
+  // Files shared under the id
+
+  /**
+   * Messages have their own bound, and so do the files of a folder someone offers. What we share
+   * under the id stays, however long the conversation: it ends when it is withdrawn, or expires.
+   */
+  protected override excess(items: ChatItem[]): ChatItem[] {
+    const others = items.filter((i) => !this.shared.has(i.id));
+    const oldest = (list: ChatItem[], max: number) => list.slice(0, Math.max(0, list.length - max));
+    return [
+      ...oldest(
+        others.filter((i) => i.file),
+        MAX_FILES,
+      ),
+      ...oldest(
+        others.filter((i) => !i.file),
+        MAX_ITEMS,
+      ),
+    ];
+  }
+
+  protected override forget(i: ChatItem): void {
+    super.forget(i);
+    this.shared.delete(i.id);
+  }
+
+  /** Files are offered to whoever enters, or about to be: they are gone once this page is. */
+  get sharing(): boolean {
+    if (this.finished) return false;
+    for (const [id, item] of this.shared)
+      if (this.outgoing.has(id) || item.file.state.value === "sending") return true;
+    return false;
+  }
+
+  /** Whether `n` more files can be shared. */
+  canShare(n: number): boolean {
+    return this.shared.size + n <= MAX_FILES;
+  }
+
+  isShared(id: string): boolean {
+    return this.shared.has(id);
+  }
+
+  /**
+   * Offers files to everyone in the room, then to each person who enters it later, unlike
+   * `sendFile`. No copy of them is ever left on a server. All are offered at once when the last
+   * one is hashed, so that the others see a whole folder rather than its beginning.
+   */
+  async share(entries: DropEntry[], ttl = this.ttl.value): Promise<void> {
+    if (this.finished) return;
+    const items = entries.map((e) => ({ file: e.file, item: this.ownFile(e.file, e.path, ttl) }));
+    for (const { item } of items) this.shared.set(item.id, item);
+    this.setItems([...this.items.value, ...items.map((i) => i.item)]);
+    addEventListener("beforeunload", this.warn);
+    for (const p of this.live()) this.tellMore(p, true);
+    for (const { file, item } of items) {
+      try {
+        item.file.sha256 = await hashFile(file);
+      } catch {
+        item.file.state.value = "failed"; // moved or changed since it was chosen
+      }
+      if (this.finished) return;
+    }
+    for (const { file, item } of items) {
+      if (item.file.state.value === "failed") continue;
+      item.file.state.value = "sent";
+      if (this.shared.has(item.id)) this.outgoing.set(item.id, file);
+    }
+    for (const p of this.live()) void this.offerShared(p);
+  }
+
+  private desk(peer: PeerConn): Desk {
+    let desk = this.desks.get(peer);
+    if (!desk) {
+      desk = { offered: new Set(), more: false, missing: 0, busy: false, again: false };
+      this.desks.set(peer, desk);
+    }
+    return desk;
+  }
+
+  /**
+   * Tells a peer whether more shared files come, or how many it will not get: it cannot know
+   * otherwise that it has them all.
+   */
+  private tellMore(peer: PeerConn, more: boolean): void {
+    const desk = this.desk(peer);
+    let missing = 0;
+    if (!more)
+      for (const { file } of this.shared.values()) if (file.state.value === "failed") missing++;
+    if (desk.more === more && (more || desk.missing === missing)) return;
+    desk.more = more;
+    if (!more) desk.missing = missing;
+    const data = encodeJson({ t: "shared", more, ...(missing ? { missing } : {}) });
+    void peer.send(Lane.CHAT, data).catch(() => {});
+  }
+
+  protected override onShared(peer: PeerConn, more: boolean, missing: number): void {
+    if (more || this.missing.get(peer) === missing) return;
+    this.missing.set(peer, missing);
+    if (missing) this.notice(t("sharedMissing", { n: missing }));
+  }
+
+  /** Offers a peer the shared files it was not offered yet. It is in the room: it has a session. */
+  private async offerShared(peer: PeerConn): Promise<void> {
+    // While connecting, frames wait in a short queue: a folder would not fit in it.
+    if (peer.state.value === "connecting") return;
+    const desk = this.desk(peer);
+    desk.again = true;
+    if (desk.busy) return;
+    desk.busy = true;
+    while (desk.again) {
+      desk.again = false;
+      for (const item of this.shared.values()) {
+        const left = item.expiresAt ? Math.ceil((item.expiresAt - Date.now()) / 1000) : undefined;
+        if (desk.offered.has(item.id) || !this.outgoing.has(item.id) || (left ?? 1) <= 0) continue;
+        this.tellMore(peer, true);
+        desk.offered.add(item.id);
+        try {
+          await peer.send(Lane.CHAT, fileOffer(item.file, item.ts, left));
+        } catch {
+          return; // it left
+        }
+      }
+    }
+    desk.busy = false;
+    if (this.finished) return;
+    for (const item of this.shared.values()) if (item.file.state.value === "sending") return;
+    this.tellMore(peer, false);
+  }
+
+  protected override onPeerState(peer: PeerConn): void {
+    super.onPeerState(peer);
+    const state = peer.state.value;
+    if (state === "direct") setTimeout(() => void this.offerShared(peer), SETTLE_MS);
+    else if (state === "relay") void this.offerShared(peer);
+  }
+
+  protected override sealable(id: string): boolean {
+    return !this.shared.has(id);
+  }
+
+  // ----------------------------------------------------------------------------------------
   // Asking to enter
+
+  /** Bound to us and dated: nobody else can use it, nor send it again much later. */
+  protected override askHello(): Uint8Array {
+    this.askedAt = Date.now();
+    return this.hello({ at: this.askedAt, tag: toB64u(this.rendezvous.tag) });
+  }
+
+  protected override trusts(hello: HelloPayload | null, env: OpenedEnvelope): boolean {
+    if (hello?.tag !== toB64u(env.from)) return false;
+    return (
+      this.entry === "approval" ||
+      (hello.at !== undefined && Math.abs(Date.now() - hello.at) <= REQUEST_MS)
+    );
+  }
 
   override isMember(): boolean {
     return this.role === "creator" || this.entered;
@@ -174,7 +393,9 @@ export class RoomConversation extends Conversation {
 
   protected override sendHs1(hs1: Uint8Array): void {
     if (this.entry === "passphrase") {
-      super.sendHs1(hs1);
+      // Members refuse an old one. Theirs may be on its way to us: that one is still good.
+      const stale = !this.entered && !this.joining && Date.now() - this.askedAt >= RENEW_MS;
+      super.sendHs1(stale ? this.ask() : hs1);
       return;
     }
     const core = hush();
@@ -207,7 +428,7 @@ export class RoomConversation extends Conversation {
         return;
       case Kind.HS1:
         // Alone, it asks for no approval. In a passphrase room, one is good for one session.
-        if (this.entry === "approval" || this.decision(digestOf(env.body))) return;
+        if (this.entry === "approval" || this.wasUsed(digestOf(env.body))) return;
         break;
     }
     super.onEnvelope(env);
@@ -221,8 +442,30 @@ export class RoomConversation extends Conversation {
     this.rendezvous.send(this.channel, Kind.HERE, body, { to: from });
   }
 
+  /** Nobody can come in: no use in asking. Someone away gives their place to who is let in. */
   private get closed(): boolean {
-    return this.locked.value || this.peers.value.length >= MAX_GROUP - 1;
+    return this.locked.value || this.peers.value.length - this.away().length >= MAX_GROUP - 1;
+  }
+
+  /** Members who may be gone without a word, the one silent for longest first. */
+  private away(): PeerConn[] {
+    const now = Date.now();
+    return this.live()
+      .filter((p) => p.isAway(now))
+      .sort((a, b) => a.silentSince(now) - b.silentSince(now));
+  }
+
+  protected override hasRoom(freed = 0): boolean {
+    return super.hasRoom(freed + this.away().length);
+  }
+
+  protected override makeRoom(): boolean {
+    if (super.makeRoom()) return true;
+    const gone = this.away()[0];
+    if (!gone) return false;
+    this.peers.value = this.peers.value.filter((p) => p !== gone);
+    gone.end();
+    return super.makeRoom();
   }
 
   /** Someone asks to enter. The cheapest checks go first: a stranger can send any number. */
@@ -238,16 +481,22 @@ export class RoomConversation extends Conversation {
       return;
     }
     const decision = this.decision(digest);
+    if (decision?.tag && !equalBytes(decision.tag, env.from)) return;
+    // Refused, and still knocking: it stays refused.
+    if (decision?.verdict === "refuse") decision.until = now + DECISION_MS;
     if (decision?.tag) {
-      if (!equalBytes(decision.tag, env.from)) return;
       if (decision.verdict === "admit") void this.onHs1(hs1, toHex(env.from));
       else if (decision.told && now - decision.told >= TAKEN_MS) this.sendTaken(decision);
       return;
     }
     if (decision && decision.verdict !== "admit") return;
-    if (!decision && this.waiting.size >= MAX_KNOCKS) return;
     if (!this.isStamped(env.body, hs1.body)) return;
-    const name = this.readName(hs1.body);
+    if (!decision && this.waiting.size >= MAX_KNOCKS) {
+      this.crowdedAt = now;
+      this.crowded.value = true;
+      return;
+    }
+    const name = this.readName(hs1);
     if (name === null) return;
     if (decision) {
       // Admitted by another member before we heard the knock.
@@ -256,8 +505,7 @@ export class RoomConversation extends Conversation {
       void this.onHs1(hs1, toHex(env.from));
       return;
     }
-    const sameName = this.uniqueName(name, null) !== name;
-    this.waiting.set(digest, { digest, name, sameName, hs1, last: now });
+    this.waiting.set(digest, { digest, name, hs1, last: now });
     this.showKnocks();
   }
 
@@ -275,13 +523,14 @@ export class RoomConversation extends Conversation {
     );
   }
 
-  /** The name in an HS1, or null when it is not one of this room. */
-  private readName(hs1: Uint8Array): string | null {
+  /** The name in an HS1, or null when it is not one of this room, or not from who sent it. */
+  private readName(hs1: OpenedEnvelope): string | null {
     try {
-      const read = this.secrets.creatorReadHs1(hs1);
+      const read = this.secrets.creatorReadHs1(hs1.body);
       const { state, payload } = read as { state: { free(): void }; payload: Uint8Array };
       state.free();
-      return decodeHello(payload)?.name ?? "";
+      const hello = decodeHello(payload);
+      return this.trusts(hello, hs1) ? (hello?.name ?? "") : null;
     } catch {
       return null;
     }
@@ -349,8 +598,12 @@ export class RoomConversation extends Conversation {
     return d;
   }
 
-  private decide(digest: string, d: Omit<Decision, "until">): Decision {
-    const decision = { ...d, until: Date.now() + DECISION_MS };
+  private decide(
+    digest: string,
+    d: Omit<Decision, "at" | "until"> & { at?: number | undefined },
+  ): Decision {
+    const now = Date.now();
+    const decision = { ...d, at: d.at ?? now, until: now + DECISION_MS };
     this.decisions.delete(digest); // a map keeps the order of the first insertion
     this.decisions.set(digest, decision);
     for (const oldest of this.decisions.keys()) {
@@ -373,33 +626,50 @@ export class RoomConversation extends Conversation {
   }
 
   private showKnocks(): void {
-    this.knocks.value = [...this.waiting.values()];
+    this.atDoor.value = [...this.waiting.values()];
+  }
+
+  /** Whether a request already led to a session, in a room with a passphrase. */
+  private wasUsed(digest: string): boolean {
+    return (this.used.get(digest) ?? 0) > Date.now();
   }
 
   // ----------------------------------------------------------------------------------------
   // Handshakes and members
 
-  protected override async onHs2(env: OpenedEnvelope, from: string): Promise<void> {
-    // Two guests let in together answer each other's HS1, and would both wait. The smaller tag
-    // gives up its own answer and takes the other's.
-    const ours = this.awaitingHs3.get(from);
-    if (ours && this.joiner && toHex(this.rendezvous.tag) < from) {
-      this.awaitingHs3.delete(from);
-      this.answered.delete(from);
-      ours.state.free();
-      ours.rtc.rtc.close();
-    }
-    await super.onHs2(env, from);
+  /**
+   * Two guests let in together answer each other's HS1, and would both wait. The smaller tag gives
+   * up its own answer, even one still being prepared, and takes the other's.
+   */
+  protected override yieldsTo(from: string): boolean {
+    return (
+      (this.creating.has(from) || this.awaitingHs3.has(from)) && toHex(this.rendezvous.tag) < from
+    );
   }
 
-  protected override async onHs3(env: OpenedEnvelope, from: string): Promise<void> {
-    const hs1 = this.awaitingHs3.get(from)?.hs1;
-    await super.onHs3(env, from);
-    // The same HS1 opens nothing more: its guest sends it a few times once in, and anyone can.
-    if (!hs1 || !this.hasPeer(env.from)) return;
+  /** The same HS1 opens nothing more: its guest sends it a few times once in, and anyone can. */
+  protected override onEntered(hs1: Uint8Array, tag: Uint8Array): void {
     const digest = digestOf(hs1);
-    const ours = this.decision(digest)?.ours ?? false;
-    this.decide(digest, { verdict: "entered", ours, tag: env.from });
+    if (this.entry === "passphrase") {
+      this.used.set(digest, Date.now() + USED_MS);
+      for (const oldest of this.used.keys()) {
+        if (this.used.size <= MAX_USED) break;
+        this.used.delete(oldest);
+      }
+      return;
+    }
+    const known = this.decision(digest);
+    this.decide(digest, { verdict: "entered", ours: known?.ours ?? false, at: known?.at, tag });
+  }
+
+  /** In a room anyone can answer a guest's knock: the lock it heard of may be a stranger's. */
+  protected override tellsLock(): boolean {
+    return super.tellsLock() && (this.weLocked || this.entry === "passphrase");
+  }
+
+  override setLocked(locked: boolean): void {
+    super.setLocked(locked);
+    this.weLocked = locked;
   }
 
   protected override addPeer(
@@ -415,9 +685,11 @@ export class RoomConversation extends Conversation {
     // Who we let in while this one came: it may not have been there to be told. What another member
     // decided is theirs to tell: until we settle, one of them may be a stranger who answered our
     // knock, and passing its word on would let in someone that nobody in the room accepted.
+    const since = Date.now() - DECISION_MS;
     if (this.entry === "approval")
       for (const [digest, d] of this.decisions)
-        if (d.ours && d.verdict !== "refuse") this.tell([peer], "admit", digest);
+        if (d.ours && d.verdict !== "refuse" && d.at > since) this.tell([peer], "admit", digest);
+    if (this.sharing) this.tellMore(peer, true);
     return peer;
   }
 
@@ -437,12 +709,23 @@ export class RoomConversation extends Conversation {
     const now = Date.now();
     for (const [digest, k] of this.waiting) if (now - k.last > KNOCK_MS) this.takeKnock(digest);
     for (const digest of [...this.decisions.keys()]) this.decision(digest);
+    for (const [digest, until] of this.used) if (until <= now) this.used.delete(digest);
+    if (this.waiting.size < MAX_KNOCKS || now - this.crowdedAt > KNOCK_MS)
+      this.crowded.value = false;
+    // Nothing acknowledges a session's frames: each side makes itself heard. A hidden page only
+    // gets here about once a minute, which leaves it time before it counts as away.
+    for (const p of this.live())
+      if (p.state.value === "relay" && now - p.sentAt >= ALIVE_MS)
+        void p.send(Lane.CTRL, encodeJson({ t: "name", name: this.myName() })).catch(() => {});
   }
 
   protected override cleanup(): void {
     this.unwatch();
+    removeEventListener("beforeunload", this.warn);
+    removeEventListener("pagehide", this.leave);
     this.dropKnocks();
     this.decisions.clear();
+    this.used.clear();
     super.cleanup();
   }
 }

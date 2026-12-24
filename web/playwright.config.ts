@@ -29,6 +29,10 @@ export default defineConfig({
       use: { ...devices["Desktop Safari"] },
       testMatch: /(direct|manual|drop)\.spec\.ts/,
     },
-    { name: "mobile", use: { ...devices["Pixel 7"] }, testMatch: /(layout|room)\.spec\.ts/ },
+    {
+      name: "mobile",
+      use: { ...devices["Pixel 7"] },
+      testMatch: /(layout|room|room-files)\.spec\.ts/,
+    },
   ],
 });

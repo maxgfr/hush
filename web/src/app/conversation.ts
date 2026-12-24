@@ -31,7 +31,7 @@ import {
 import { equalBytes, toHex } from "../lib/bytes";
 import type { Rendezvous } from "../net/rendezvous";
 import { Chat, type ChatHooks, type Pending } from "./chat";
-import { decodeHello, encodeJson } from "./protocol";
+import { decodeHello, encodeJson, type HelloPayload } from "./protocol";
 
 export type { ChatItem, ChatStatus } from "./chat";
 
@@ -61,12 +61,14 @@ export class Conversation extends Chat {
   protected readonly channel: Channel;
   private readonly unlisten: () => void;
   protected joiner: LinkJoiner | null = null;
-  private hs1: Uint8Array | null = null;
+  protected hs1: Uint8Array | null = null;
   protected readonly creating = new Map<string, Pending>();
   protected readonly awaitingHs3 = new Map<
     string,
     { state: LinkCreator; name: string; rtc: Pending; hs1: Uint8Array; hs2: Uint8Array }
   >();
+  /** Handshakes that are done, whose connection takes the answer. */
+  private readonly finishing = new Map<string, Pending>();
   protected readonly answered = new Set<string>();
   /**
    * The answers (HS2) we took, whoever sent them: the sender's tag is not part of the handshake,
@@ -149,10 +151,22 @@ export class Conversation extends Chat {
     return app.href;
   }
 
-  protected startJoin(): void {
-    const res = this.secrets.joinerStart(this.hello()) as { state: LinkJoiner; hs1: Uint8Array };
+  /** Makes our HS1, in place of the one before. */
+  protected ask(): Uint8Array {
+    const res = this.secrets.joinerStart(this.askHello()) as { state: LinkJoiner; hs1: Uint8Array };
+    this.joiner?.free();
     this.joiner = res.state;
     this.hs1 = res.hs1;
+    return res.hs1;
+  }
+
+  /** What our HS1 carries. */
+  protected askHello(): Uint8Array {
+    return this.hello();
+  }
+
+  protected startJoin(): void {
+    this.ask();
     let sends = 0;
     const send = () => {
       if (this.finished) return;
@@ -208,6 +222,33 @@ export class Conversation extends Chat {
     return this.role === "creator" || this.peers.value.length > 0;
   }
 
+  /** Handshakes under way, on either side: each may become a peer. */
+  private get underWay(): number {
+    return this.creating.size + this.awaitingHs3.size + this.finishing.size + this.joining;
+  }
+
+  /** Whether one more person can come in, besides `freed` handshakes that it would replace. */
+  protected hasRoom(freed = 0): boolean {
+    return this.peers.value.length + this.underWay - freed < MAX_GROUP - 1;
+  }
+
+  protected override makeRoom(): boolean {
+    return !this.group || this.peers.value.length < MAX_GROUP - 1;
+  }
+
+  /** Nothing came of a handshake. */
+  private unanswered(): void {
+    if (!this.finished && !this.peers.value.length && !this.underWay) this.status.value = "waiting";
+  }
+
+  /** Whether an HS1 that opened is from who sent it (room.ts asks for more than a link does). */
+  protected trusts(_hello: HelloPayload | null, _env: OpenedEnvelope): boolean {
+    return true;
+  }
+
+  /** An HS1 led to a session. */
+  protected onEntered(_hs1: Uint8Array, _tag: Uint8Array): void {}
+
   /** Someone opened the link: answer if we may. */
   protected async onHs1(env: OpenedEnvelope, from: string): Promise<void> {
     if (!this.isMember() || this.hasPeer(env.from)) return;
@@ -225,10 +266,10 @@ export class Conversation extends Chat {
     if (this.answered.has(from)) return;
     const full = this.group
       ? this.locked.value ||
-        this.peers.value.length >= MAX_GROUP - 1 ||
+        !this.hasRoom() ||
         // Someone holding the link could otherwise open connections without end.
-        this.creating.size + this.awaitingHs3.size >= MAX_PENDING
-      : this.peers.value.length > 0 || this.awaitingHs3.size > 0 || this.creating.size > 0;
+        this.creating.size + this.awaitingHs3.size + this.finishing.size >= MAX_PENDING
+      : this.peers.value.length > 0 || this.underWay > 0;
     if (full) {
       // A one-to-one link is taken: say so, so a late recipient learns the link leaked.
       if (!this.group)
@@ -241,31 +282,34 @@ export class Conversation extends Chat {
     } catch {
       return; // not someone holding this link (or a wrong passphrase)
     }
-    this.answered.add(from);
     const hello = decodeHello(read.payload);
+    if (!this.trusts(hello, env)) {
+      read.state.free();
+      return;
+    }
+    this.answered.add(from);
     const pending = this.newRtc();
     this.creating.set(from, pending);
     if (this.status.value === "waiting") this.status.value = "connecting";
     let hs2: { state: LinkCreator; hs2: Uint8Array };
     try {
       const offer = await pending.rtc.createOffer();
+      // Dropped meanwhile: the conversation ended, or we took their answer instead of ours.
+      if (this.creating.get(from) !== pending) return;
       hs2 = read.state.writeHs2(
         this.hello({ sdp: offer, ...(this.dropCount ? { dropCount: this.dropCount } : {}) }),
       ) as typeof hs2;
     } catch {
       pending.rtc.close();
+      if (this.creating.get(from) !== pending) return;
+      this.creating.delete(from);
       this.answered.delete(from);
-      if (!this.peers.value.length) this.status.value = "waiting";
+      this.unanswered();
       return;
     } finally {
       read.state.free();
-      this.creating.delete(from);
     }
-    if (this.finished) {
-      pending.rtc.close();
-      hs2.state.free();
-      return;
-    }
+    this.creating.delete(from);
     const waiting = {
       state: hs2.state,
       name: hello?.name ?? "",
@@ -277,42 +321,50 @@ export class Conversation extends Chat {
     this.timers.push(
       setTimeout(() => {
         if (this.awaitingHs3.get(from) !== waiting) return;
-        this.awaitingHs3.delete(from);
-        this.answered.delete(from);
-        waiting.state.free();
-        pending.rtc.close();
-        if (!this.peers.value.length && !this.creating.size && !this.awaitingHs3.size)
-          this.status.value = "waiting";
+        this.dropAnswer(from);
+        this.unanswered();
       }, PENDING_MS),
     );
     this.rendezvous.send(this.channel, Kind.HS2, hs2.hs2, { to: env.from });
   }
 
-  protected async onHs3(env: OpenedEnvelope, from: string): Promise<void> {
+  /** Gives up our own answer to someone. */
+  private dropAnswer(from: string): void {
+    this.creating.get(from)?.rtc.close();
+    this.creating.delete(from);
+    const waiting = this.awaitingHs3.get(from);
+    this.awaitingHs3.delete(from);
+    waiting?.state.free();
+    waiting?.rtc.rtc.close();
+    this.answered.delete(from);
+  }
+
+  private async onHs3(env: OpenedEnvelope, from: string): Promise<void> {
     const waiting = this.awaitingHs3.get(from);
     if (!waiting) return;
-    this.awaitingHs3.delete(from);
-    this.creating.set(from, waiting.rtc);
     let res: EstablishedResult & { payload: Uint8Array };
     try {
       res = waiting.state.readHs3(env.body, Date.now()) as typeof res;
     } catch {
-      waiting.rtc.rtc.close();
-      this.creating.delete(from);
-      this.answered.delete(from);
-      if (!this.peers.value.length) this.status.value = "waiting";
-      return;
-    } finally {
-      waiting.state.free();
+      return; // not theirs, whatever its tag says: the real one can still come
     }
+    this.awaitingHs3.delete(from);
+    waiting.state.free();
+    this.onEntered(waiting.hs1, env.from);
+    this.finishing.set(from, waiting.rtc);
     const hello = decodeHello(res.payload);
     if (hello?.sdp) await waiting.rtc.rtc.acceptAnswer(hello.sdp).catch(() => {});
-    this.creating.delete(from);
+    this.finishing.delete(from);
     this.addPeer(env.from, res, waiting.name, waiting.rtc);
   }
 
+  /** Whether their answer replaces the one we are giving them (room.ts). */
+  protected yieldsTo(_from: string): boolean {
+    return false;
+  }
+
   /** A member answered our HS1. */
-  protected async onHs2(env: OpenedEnvelope, from: string): Promise<void> {
+  private async onHs2(env: OpenedEnvelope, from: string): Promise<void> {
     if (!this.joiner) return;
     const final = this.finalReplies.get(from);
     if (final) {
@@ -323,10 +375,10 @@ export class Conversation extends Chat {
         });
       return;
     }
-    if (this.answered.has(from)) return;
+    const yields = this.yieldsTo(from);
+    if (this.answered.has(from) && !yields) return;
     if (!this.group && (this.peers.value.length > 0 || this.joining > 0)) return;
-    if (this.peers.value.length + this.joining >= MAX_GROUP - 1 || this.joining >= MAX_PENDING)
-      return;
+    if (!this.hasRoom(yields ? 1 : 0) || this.joining >= MAX_PENDING) return;
     const digest = hs2Digest(env.body);
     if (this.taken.has(digest)) return;
     let read: { state: LinkJoinerReady; payload: Uint8Array };
@@ -335,15 +387,14 @@ export class Conversation extends Chat {
     } catch {
       return;
     }
-    this.answered.add(from);
-    this.taken.add(digest);
     const hello = decodeHello(read.payload);
     if (!hello?.sdp) {
-      this.answered.delete(from);
-      this.taken.delete(digest);
       read.state.free();
       return;
     }
+    if (yields) this.dropAnswer(from);
+    this.answered.add(from);
+    this.taken.add(digest);
     if (this.status.value === "waiting") this.status.value = "connecting";
     const pending = this.newRtc();
     let answer: string;
@@ -355,13 +406,15 @@ export class Conversation extends Chat {
       this.answered.delete(from);
       this.taken.delete(digest);
       read.state.free();
-      if (!this.peers.value.length) this.status.value = "waiting";
-      return;
-    } finally {
       this.joining--;
+      this.unanswered();
+      return;
     }
-    if (this.finished) {
+    this.joining--;
+    if (this.finished || !this.makeRoom()) {
       pending.rtc.close();
+      this.answered.delete(from);
+      this.taken.delete(digest);
       read.state.free();
       return;
     }
@@ -410,13 +463,14 @@ export class Conversation extends Chat {
 
   protected cleanup(): void {
     this.unlisten();
-    for (const p of this.creating.values()) p.rtc.close();
+    for (const p of [...this.creating.values(), ...this.finishing.values()]) p.rtc.close();
     for (const w of this.awaitingHs3.values()) {
       w.rtc.rtc.close();
       w.state.free();
     }
     this.finalReplies.clear();
     this.creating.clear();
+    this.finishing.clear();
     this.awaitingHs3.clear();
     this.hs1 = null;
     try {

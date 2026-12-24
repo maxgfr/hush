@@ -34,7 +34,9 @@ const fr = {
   nobody: "Il n'y a personne dans «\u00a0{id}\u00a0»",
   nobodyHint:
     "Un salon n'est ouvert que tant que quelqu'un y est. Vérifiez l'ID avec la personne qui vous l'a donné, ou ouvrez le salon vous-même.",
-  tryAgain: "Réessayer",
+  askAnyway: "Demander et attendre",
+  askAnywayHint:
+    "Vous pouvez aussi demander maintenant : gardez la page ouverte, et votre demande s'affichera quand quelqu'un ouvrira le salon. S'il s'ouvre avec un mot de passe, cherchez-le de nouveau.",
   // Inside
   waitingApproval: "En attente : quelqu'un dans le salon doit vous faire entrer…",
   waitingApprovalHint: "Gardez cette page ouverte. S'il n'y a personne, votre demande attend.",
@@ -49,7 +51,14 @@ const fr = {
   knocks: "Demandes d'entrée",
   knock: "Quelqu'un demande à entrer et dit s'appeler «\u00a0{name}\u00a0».",
   knockNameless: "Quelqu'un demande à entrer, sans donner de nom.",
-  knockSameName: "Ce nom est déjà celui d'une personne du salon.",
+  knockSameName: "Quelqu'un d'autre porte ce nom, dans le salon ou à l'entrée.",
+  knocksCrowded:
+    "D'autres personnes demandent à entrer. Répondez à celles-ci pour voir leurs demandes.",
+  leaveRoom:
+    "Quitter le salon ? Vos messages seront effacés de cet appareil. Les autres personnes restent dans le salon.",
+  leaveSharing:
+    "Quitter le salon ? Vos messages seront effacés de cet appareil, et les fichiers que vous partagez ne seront plus disponibles. Les autres personnes restent dans le salon.",
+  sharedMissing: "{n} fichier(s) n'ont pas pu être lus par l'expéditeur.",
   guest: "quelqu'un",
   letIn: "Vous avez fait entrer {name}.",
   letInBy: "{by} a fait entrer {name}.",
@@ -87,7 +96,9 @@ const en: Record<RoomKey, string> = {
   nobody: "Nobody is in “{id}”",
   nobodyHint:
     "A room is open only while someone is in it. Check the ID with the person who gave it to you, or open the room yourself.",
-  tryAgain: "Try again",
+  askAnyway: "Ask and wait",
+  askAnywayHint:
+    "You can also ask now: keep the page open, and your request shows up when someone opens the room. If it opens with a passphrase, look for it again.",
   waitingApproval: "Waiting: someone in the room has to let you in…",
   waitingApprovalHint: "Keep this page open. If nobody is there, your request waits.",
   knockAs: "Your request shows the name “{name}”.",
@@ -101,7 +112,13 @@ const en: Record<RoomKey, string> = {
   knocks: "Requests to enter",
   knock: "Someone is asking to enter, and says their name is “{name}”.",
   knockNameless: "Someone is asking to enter, without giving a name.",
-  knockSameName: "Someone in the room already has that name.",
+  knockSameName: "Someone else has that name, in the room or at its door.",
+  knocksCrowded: "More people are asking to enter. Answer these to see their requests.",
+  leaveRoom:
+    "Leave the room? Your messages are erased from this device. The others stay in the room.",
+  leaveSharing:
+    "Leave the room? Your messages are erased from this device, and the files you share stop being available. The others stay in the room.",
+  sharedMissing: "{n} file(s) could not be read by the sender.",
   guest: "someone",
   letIn: "You let {name} in.",
   letInBy: "{by} let {name} in.",

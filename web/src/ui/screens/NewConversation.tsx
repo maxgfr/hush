@@ -7,8 +7,9 @@ import { duration, LINK_MINUTES, TTL_SECONDS, t, ttlLabel } from "../i18n";
 import { lazy } from "../lazy";
 
 const RoomForm = lazy(
-  () => import("../components/RoomForm").then((m) => m.RoomForm),
-  () => <div aria-busy="true" />,
+  () => import("../components/RoomForm"),
+  (m) => m.RoomForm,
+  true,
 );
 
 type Kind = "direct" | "group" | "room";

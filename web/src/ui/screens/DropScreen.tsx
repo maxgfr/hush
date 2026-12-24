@@ -2,7 +2,7 @@ import { effect, signal } from "@preact/signals";
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { canBeOnce, type DropTarget, OutgoingDrop } from "../../app/drop";
-import { blossomServers } from "../../app/settings";
+import { blossomServers, settings } from "../../app/settings";
 import { go, view } from "../../app/state";
 import { contacts, vaultState } from "../../app/store";
 import {
@@ -15,6 +15,7 @@ import {
 import { formatSize } from "../components/FileCard";
 import { Icon } from "../components/Icons";
 import { QrCode } from "../components/QrCode";
+import { RoomFields, RoomSubmit, RoomTaken, useRoomDraft } from "../components/RoomForm";
 import { duration, LINK_MINUTES } from "../i18n";
 import { t } from "../i18n-drop";
 
@@ -50,7 +51,11 @@ effect(() => {
   else window.removeEventListener("beforeunload", warn);
 });
 
-function Picker(props: { onAdd: (e: DropEntry[]) => void; big?: boolean }): JSX.Element {
+function Picker(props: {
+  onAdd: (e: DropEntry[]) => void;
+  big?: boolean;
+  disabled?: boolean;
+}): JSX.Element {
   const files = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -65,23 +70,34 @@ function Picker(props: { onAdd: (e: DropEntry[]) => void; big?: boolean }): JSX.
       data-testid="dropzone"
       onDragOver={(e) => {
         e.preventDefault();
-        setOver(true);
+        if (!props.disabled) setOver(true);
       }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
         e.preventDefault();
         setOver(false);
-        if (e.dataTransfer) void entriesFromDrop(e.dataTransfer).then(props.onAdd);
+        if (e.dataTransfer && !props.disabled)
+          void entriesFromDrop(e.dataTransfer).then(props.onAdd);
       }}
     >
       <Icon name="upload" size={props.big ? 36 : 24} />
       <p>{over ? t("dropToAdd") : t("dropHere")}</p>
       <div class="row center">
-        <button type="button" class="btn" onClick={() => files.current?.click()}>
+        <button
+          type="button"
+          class="btn"
+          disabled={props.disabled}
+          onClick={() => files.current?.click()}
+        >
           <Icon name="file" size={18} />
           {t("pickFiles")}
         </button>
-        <button type="button" class="btn" onClick={() => folder.current?.click()}>
+        <button
+          type="button"
+          class="btn"
+          disabled={props.disabled}
+          onClick={() => folder.current?.click()}
+        >
           <Icon name="folder" size={18} />
           {t("pickFolder")}
         </button>
@@ -91,6 +107,7 @@ function Picker(props: { onAdd: (e: DropEntry[]) => void; big?: boolean }): JSX.
         type="file"
         multiple
         hidden
+        disabled={props.disabled}
         data-testid="drop-files"
         onChange={(e) => pick(e.target as HTMLInputElement)}
       />
@@ -103,6 +120,7 @@ function Picker(props: { onAdd: (e: DropEntry[]) => void; big?: boolean }): JSX.
         type="file"
         multiple
         hidden
+        disabled={props.disabled}
         data-testid="drop-folder"
         onChange={(e) => pick(e.target as HTMLInputElement)}
       />
@@ -118,7 +136,8 @@ function Compose(): JSX.Element {
   const [pass, setPass] = useState("");
   const noServers = blossomServers().length === 0;
   const [p2pOnly, setP2pOnly] = useState(noServers);
-  const [target, setTarget] = useState<"link" | "people">("link");
+  const [target, setTarget] = useState<"link" | "people" | "id">("link");
+  const room = useRoomDraft();
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [me, setMe] = useState(false);
   const total = entries.reduce((n, e) => n + e.file.size, 0);
@@ -136,6 +155,7 @@ function Compose(): JSX.Element {
   };
   const unlocked = vaultState.value === "unlocked";
   const people = target === "people";
+  const byId = target === "id";
   const picked = contacts.value.filter((c) => chosen.has(c.key));
   const ready =
     entries.length > 0 &&
@@ -147,6 +167,16 @@ function Compose(): JSX.Element {
   const send = (e: Event) => {
     e.preventDefault();
     if (!ready) return;
+    if (byId) {
+      // The files stay chosen until the room is open: its id may be taken. They are those that
+      // were checked just now, whatever happens to the draft meanwhile.
+      const takeFiles = () => {
+        draft.value = [];
+        return entries;
+      };
+      room.open({ ttl: settings.value.ttl, takeFiles });
+      return;
+    }
     const drop = new OutgoingDrop(entries, {
       ttlMin,
       once,
@@ -162,8 +192,8 @@ function Compose(): JSX.Element {
     entries.filter((e) => e.path.includes("/")).map((e) => e.path.split("/")[0]),
   );
   return (
-    <form class="stack" onSubmit={send}>
-      <Picker onAdd={add} big={entries.length === 0} />
+    <form class="stack" onSubmit={send} noValidate>
+      <Picker onAdd={add} big={entries.length === 0} disabled={room.busy} />
       {entries.length > 0 && (
         <section class="card stack">
           <p class="row-between">
@@ -181,6 +211,7 @@ function Compose(): JSX.Element {
                   type="button"
                   class="btn btn-ghost btn-icon btn-small"
                   aria-label={t("remove")}
+                  disabled={room.busy}
                   onClick={() => setEntries(entries.filter((x) => x !== e))}
                 >
                   <Icon name="x" size={14} />
@@ -192,19 +223,29 @@ function Compose(): JSX.Element {
         </section>
       )}
       <section class="card stack">
-        <fieldset class="segmented" aria-label={t("dropFor")}>
-          <label class={!people ? "on" : ""}>
-            <input type="radio" name="to" checked={!people} onChange={() => setTarget("link")} />
-            <Icon name="link" size={18} />
-            {t("dropForLink")}
-          </label>
-          <label class={people ? "on" : ""}>
-            <input type="radio" name="to" checked={people} onChange={() => setTarget("people")} />
-            <Icon name="users" size={18} />
-            {t("dropForPeople")}
-          </label>
+        <fieldset class="segmented three" aria-label={t("dropFor")}>
+          {(["link", "people", "id"] as const).map((k) => (
+            <label class={target === k ? "on" : ""} key={k}>
+              <input
+                type="radio"
+                name="to"
+                checked={target === k}
+                disabled={room.busy}
+                onChange={() => setTarget(k)}
+              />
+              <Icon name={k === "link" ? "link" : k === "people" ? "users" : "door"} size={18} />
+              {t(k === "link" ? "dropForLink" : k === "people" ? "dropForPeople" : "dropForId")}
+            </label>
+          ))}
         </fieldset>
-        {people ? (
+        {byId ? (
+          <>
+            <p class="hint">{t("dropIdHint")}</p>
+            <RoomFields room={room} />
+            <RoomTaken room={room} />
+            <RoomSubmit room={room} disabled={!ready} />
+          </>
+        ) : people ? (
           <div class="stack">
             <p class="hint">{t("dropPeopleHint")}</p>
             {!unlocked ? (
@@ -268,49 +309,53 @@ function Compose(): JSX.Element {
             </label>
           </>
         )}
-        <label class="field">
-          <span>{t("linkExpiry")}</span>
-          <select
-            value={ttlMin}
-            onChange={(e) => setTtlMin(Number((e.target as HTMLSelectElement).value))}
-          >
-            {LINK_MINUTES.map((m) => (
-              <option key={m} value={m}>
-                {duration(m * 60_000)}
-              </option>
-            ))}
-          </select>
-        </label>
-        {!(p2pOnly && !people) && (
-          <label class="check">
-            <input
-              type="checkbox"
-              checked={once && onceOk}
-              disabled={!onceOk}
-              onChange={() => setOnce(!once)}
-            />
-            <span>
-              {t("dropOnce")}
-              {!onceOk && <small class="hint">{t("dropOnceHint")}</small>}
-            </span>
-          </label>
+        {!byId && (
+          <>
+            <label class="field">
+              <span>{t("linkExpiry")}</span>
+              <select
+                value={ttlMin}
+                onChange={(e) => setTtlMin(Number((e.target as HTMLSelectElement).value))}
+              >
+                {LINK_MINUTES.map((m) => (
+                  <option key={m} value={m}>
+                    {duration(m * 60_000)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!(p2pOnly && !people) && (
+              <label class="check">
+                <input
+                  type="checkbox"
+                  checked={once && onceOk}
+                  disabled={!onceOk}
+                  onChange={() => setOnce(!once)}
+                />
+                <span>
+                  {t("dropOnce")}
+                  {!onceOk && <small class="hint">{t("dropOnceHint")}</small>}
+                </span>
+              </label>
+            )}
+            <p class="hint">
+              {noServers && !people
+                ? t("dropNoServers")
+                : p2pOnly && !people
+                  ? t("dropP2pOnlyHint")
+                  : t("dropAutoHint")}
+            </p>
+            <button
+              type="submit"
+              class="btn btn-primary btn-large"
+              disabled={!ready}
+              data-testid="drop-send"
+            >
+              <Icon name="lock" />
+              {t("sealAndSend")}
+            </button>
+          </>
         )}
-        <p class="hint">
-          {noServers && !people
-            ? t("dropNoServers")
-            : p2pOnly && !people
-              ? t("dropP2pOnlyHint")
-              : t("dropAutoHint")}
-        </p>
-        <button
-          type="submit"
-          class="btn btn-primary btn-large"
-          disabled={!ready}
-          data-testid="drop-send"
-        >
-          <Icon name="lock" />
-          {t("sealAndSend")}
-        </button>
       </section>
     </form>
   );

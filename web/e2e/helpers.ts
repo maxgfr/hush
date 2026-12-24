@@ -71,6 +71,16 @@ export async function createLink(
   return (await link.textContent()) ?? "";
 }
 
+/** Files dropped on an element, as from the desktop. */
+export async function dropFiles(p: Person, on: string, names: string[]): Promise<void> {
+  const files = await p.page.evaluateHandle((names) => {
+    const dt = new DataTransfer();
+    for (const n of names) dt.items.add(new File([n], n, { type: "text/plain" }));
+    return dt;
+  }, names);
+  await p.page.dispatchEvent(on, "drop", { dataTransfer: files });
+}
+
 export async function sas(p: Person): Promise<string> {
   const el = p.page.getByTestId("sas").first();
   await expect(el).toBeVisible();

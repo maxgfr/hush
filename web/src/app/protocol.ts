@@ -17,6 +17,9 @@ export interface HelloPayload {
   /** Contact requests carry the requester's bundle (base64url). */
   bundle?: string;
   note?: string;
+  /** Requests to enter a room: the sender's clock, and its rendezvous tag (base64url). */
+  at?: number;
+  tag?: string;
 }
 
 export type CtrlMessage =
@@ -49,7 +52,12 @@ export type ChatMessage =
   /** No direct path: please seal the file on blob servers instead. */
   | { t: "file-drop-req"; id: string }
   /** Where the sealed copy waits; `k` (the file key) only ever travels inside the session. */
-  | { t: "file-drop"; id: string; hdr: string; srv: string[]; k: string };
+  | { t: "file-drop"; id: string; hdr: string; srv: string[]; k: string }
+  /**
+   * Files shared in a room: more come, or that was all of them, but for `missing` files (1 to
+   * 4096, left out when none) that their sender could not read.
+   */
+  | { t: "shared"; more: boolean; missing?: number };
 
 /** Longest message, in characters (Unicode code points), as in the native engine. */
 export const MAX_TEXT = 16_000;
@@ -98,6 +106,7 @@ const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFin
 const isTtl = (v: unknown) => v === undefined || (isNum(v) && v <= 30 * 86_400);
 const isB64u32 = (v: unknown): v is string =>
   typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+const isTag = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{22}$/.test(v);
 const isHost = (v: unknown): v is string =>
   typeof v === "string" && /^[a-z0-9][a-z0-9.:-]{0,252}$/.test(v) && !v.endsWith(".p");
 
@@ -157,6 +166,8 @@ export function decodeHello(data: Uint8Array): HelloPayload | null {
   if (isStr(o.note, 280)) out.note = o.note;
   if (isNum(o.dropCount) && Number.isInteger(o.dropCount) && o.dropCount > 0 && o.dropCount <= 4096)
     out.dropCount = o.dropCount;
+  if (isNum(o.at) && Number.isInteger(o.at)) out.at = o.at;
+  if (isTag(o.tag)) out.tag = o.tag;
   return out;
 }
 
@@ -235,6 +246,12 @@ export function decodeChat(data: Uint8Array): ChatMessage | null {
     case "file-end":
     case "file-cancel":
       return isId(o.id) ? { t: o.t, id: o.id } : null;
+    case "shared": {
+      if (typeof o.more !== "boolean") return null;
+      const { missing: n } = o;
+      const some = !o.more && isNum(n) && Number.isInteger(n) && n > 0 && n <= 4096;
+      return { t: "shared", more: o.more, ...(some ? { missing: n } : {}) };
+    }
     default:
       return null;
   }

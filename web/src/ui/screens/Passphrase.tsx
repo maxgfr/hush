@@ -18,7 +18,7 @@ export function Passphrase(props: {
     if (!pass) return;
     setBusy(true);
     setTimeout(
-      () => (props.drop ? void openDrop(props.fragment, pass) : joinLink(props.fragment, pass)),
+      () => (props.drop ? openDrop(props.fragment, pass) : joinLink(props.fragment, pass)),
       30,
     );
   };

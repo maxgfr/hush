@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { BASE, close, open, person, say } from "./helpers";
+import { BASE, close, open, person, sas, say } from "./helpers";
 import { fillRoom, knock, newId, openRoom, people, typeId } from "./rooms";
 
 const PASS = "correct horse battery";
@@ -43,8 +43,12 @@ test("a room by approval: any member lets people in, or not", async ({ browser }
   await expect(bob.page.getByTestId("knock")).toHaveCount(0);
   await expect(bob.page.getByText("Alice did not let Dave in.")).toBeVisible();
 
-  // The room outlives whoever opened it.
+  // The room outlives whoever opened it, and says so.
+  const asked = alice.page.waitForEvent("dialog");
   await alice.page.getByTestId("end").click();
+  expect((await asked).message()).toBe(
+    "Leave the room? Your messages are erased from this device. The others stay in the room.",
+  );
   await carol.page.getByTestId("end").click();
   await expect(bob.page.getByTestId("room-id")).toHaveText(id);
   await expect(bob.page.getByTestId("status")).toContainText("stays open");
@@ -150,11 +154,16 @@ test("a reload: the last one in opens the room again, the others ask to enter", 
   await people(bob, 2);
   // Bob is in: Alice, back again, is a guest like any other.
   await alice.page.reload();
+  // Bob saw her leave: she is not in the room twice.
+  await expect(bob.page.getByTestId("status")).toContainText("stays open");
+  await expect(bob.page.getByText("Alice left")).toBeVisible();
   await expect(alice.page.getByTestId("status")).toContainText("has to let you in");
   await knock(bob, "Alice").getByRole("button", { name: "Accept" }).click();
   await people(alice, 2);
   await say(alice, "back");
   await expect(bob.page.getByText("back", { exact: true })).toBeVisible();
+  await people(bob, 2);
+  await expect(bob.page.getByText("Alice (2)")).toHaveCount(0);
 
   // Bob never opened it, but he was in: alone, he keeps it over a reload.
   await alice.page.getByTestId("end").click();
@@ -204,12 +213,114 @@ test("on a phone, requests stay in view above the messages", async ({ browser })
   await knock(alice, "Bob").getByRole("button", { name: "Accept" }).click();
   await people(bob, 2);
   for (let i = 0; i < 12; i++) await say(alice, `message ${i}`);
-  await expect(bob.page.getByText("message 11")).toBeVisible();
-  await expect(alice.page.getByText("message 11")).toBeInViewport();
+  await expect(bob.page.getByText("message 11", { exact: true })).toBeVisible();
+  await expect(alice.page.getByText("message 11", { exact: true })).toBeInViewport();
   await typeId(carol, id);
   const banner = alice.page.getByTestId("knock");
   await expect(banner.getByRole("button", { name: "Accept" })).toBeInViewport();
   await expect(banner.getByRole("button", { name: "Decline" })).toBeInViewport();
   await noOverflow();
   await close(alice, bob, carol);
+});
+
+test("a timer chosen alone in the room survives a reload", async ({ browser }) => {
+  const alice = await person(browser, "Alice");
+  const id = newId("timer");
+  await openRoom(alice, id);
+  await alice.page.getByLabel("Disappearing messages").selectOption("30");
+  await alice.page.reload();
+  await expect(alice.page.getByTestId("room-id")).toHaveText(id);
+  await expect(alice.page.getByLabel("Disappearing messages")).toHaveValue("30");
+  await close(alice);
+});
+
+test("a detour through the contacts leads back to the room, and another one takes its place only if asked", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice");
+  const bob = await person(browser, "Bob");
+  const id = newId("detour");
+  await openRoom(alice, id, PASS);
+  await typeId(bob, id);
+  await bob.page.getByLabel("Passphrase").fill(PASS);
+  await bob.page.getByRole("button", { name: "Join", exact: true }).click();
+  await people(alice, 2);
+  expect(await sas(alice)).toBe(await sas(bob));
+  await alice.page.getByRole("button", { name: "They match" }).click();
+  await bob.page.getByRole("button", { name: "They match" }).click();
+  await alice.page.getByRole("button", { name: "Menu" }).click();
+  await expect(alice.page.getByText("Compare these emojis")).toHaveCount(0);
+  const save = async () => {
+    await alice.page.getByRole("menuitem", { name: /Save contact/ }).click();
+    await expect(alice.page.getByRole("heading", { name: "Contacts" })).toBeVisible();
+  };
+  await save();
+  await alice.page.getByRole("button", { name: "Back", exact: true }).click();
+  await people(alice, 2);
+  await say(alice, "still here");
+  await expect(bob.page.getByText("still here")).toBeVisible();
+
+  // Another room, from a link followed while the contacts are on screen.
+  await alice.page.getByRole("button", { name: "Menu" }).click();
+  await save();
+  alice.page.removeAllListeners("dialog");
+  const other = newId("other");
+  const follow = async (accept: boolean) => {
+    const asked = alice.page.waitForEvent("dialog");
+    await alice.page.evaluate((f) => {
+      location.hash = f;
+    }, `3.n.${other}`);
+    const dialog = await asked;
+    expect(dialog.message()).toContain("Another conversation is still running");
+    await (accept ? dialog.accept() : dialog.dismiss());
+  };
+  await follow(false);
+  await expect(alice.page.getByRole("heading", { name: "Contacts" })).toBeVisible();
+  await alice.page.getByRole("button", { name: "Back to the conversation" }).click();
+  await people(alice, 2);
+  expect(new URL(alice.page.url()).hash).toMatch(/^#chat\./);
+  await alice.page.getByRole("button", { name: "Menu" }).click();
+  await save();
+  await follow(true);
+  await expect(alice.page.getByRole("heading", { name: other })).toBeVisible();
+  await expect(bob.page.getByText("Alice left")).toBeVisible();
+  await close(alice, bob);
+});
+
+test("code that loads late does not take the screen back, and can be asked for again", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice");
+  const { page } = alice;
+  const flow = "**/assets/room-flow-*";
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  let asked = false;
+  await page.route(flow, async (route) => {
+    asked = true;
+    await held;
+    await route.continue();
+  });
+  await typeId(alice, newId("late"));
+  await expect.poll(() => asked).toBe(true);
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  const loaded = page.waitForResponse(flow);
+  release();
+  await loaded;
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+
+  await page.unroute(flow);
+  await page.route(flow, (route) => route.abort());
+  const id = newId("offline");
+  await typeId(alice, id);
+  await expect(page.getByRole("alert")).toContainText("Loading failed");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("alert")).toContainText("Loading failed");
+  await page.unroute(flow);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: `Nobody is in “${id}”` })).toBeVisible();
+  await close(alice);
 });

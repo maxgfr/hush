@@ -4,10 +4,12 @@ import { coreError, hush, linkInfo, loadCore } from "../core/wasm";
 import type { DropEntry } from "../drop/entries";
 import { Rendezvous } from "../net/rendezvous";
 import type { TransportStatus } from "../signal/types";
+import { t } from "../ui/i18n";
 import type { Chat, ChatHooks, ChatStatus } from "./chat";
 import { Contacts } from "./contacts";
 import { Conversation } from "./conversation";
 import type { IncomingDrop } from "./drop";
+import { loadCode } from "./load";
 import { type ConversationRoute, clearRoute, persistRoute, readRoute, routeId } from "./resume";
 import { loadTurnCredential, settings, signalConfig } from "./settings";
 import { initStore } from "./store";
@@ -22,6 +24,8 @@ export type View =
   | { name: "room"; id: string; step: "looking" | "nobody" | "entering" }
   | { name: "drop"; entries?: DropEntry[] }
   | { name: "dropReceive"; drop: IncomingDrop }
+  /** Code loaded on first use did not come. */
+  | { name: "failed"; retry: () => void }
   | { name: "chat"; chat: Chat }
   | { name: "ended"; status: ChatStatus }
   | { name: "contacts" }
@@ -43,6 +47,27 @@ export function go(v: View): void {
   }
   view.value = v;
 }
+
+let loads = 0;
+/** Goes on with code loaded on first use, unless the user went elsewhere while it loaded. */
+function later<T>(load: () => Promise<T>, run: (code: T) => void): void {
+  const from = view.value;
+  const n = ++loads;
+  const current = () => n === loads && view.value === from;
+  loadCode(load).then(
+    (code) => {
+      if (current()) run(code);
+      else if (n === loads && restoring) {
+        endRestoring();
+        clearRoute();
+      }
+    },
+    () => {
+      if (current()) view.value = { name: "failed", retry: () => later(load, run) };
+    },
+  );
+}
+
 export const ready = signal(false);
 export const bootError = signal<string | null>(null);
 export const manualCodes = signal<string[]>([]);
@@ -60,6 +85,23 @@ let active: {
   stopHost?: () => void;
   stop?: () => void;
 } | null = null;
+
+/** The conversation opened from a link or an id that still runs, whatever is on screen. */
+export function running(): Conversation | null {
+  return active && !active.chat.isFinished ? active.chat : null;
+}
+
+/**
+ * Before another conversation takes the screen: the one that runs would go on out of sight, so it
+ * ends, if the user agrees. False when they do not.
+ */
+export function makeWay(): boolean {
+  const chat = running();
+  if (!chat) return true;
+  if (!confirm(t("replaceConfirm"))) return false;
+  chat.end();
+  return true;
+}
 
 function releaseActive(): void {
   const previous = active;
@@ -190,6 +232,7 @@ export async function boot(): Promise<void> {
     // Another drop link while one is shown: it replaces it.
     if (view.value.name === "dropReceive") view.value.drop.close();
     openLink(f);
+    if (running() && active) persistRoute(active.route); // it stays
   });
 }
 
@@ -218,7 +261,11 @@ export function showChat(chat: Chat, saved?: ConversationRoute): void {
     let opened = false;
     context.stop = effect(() => {
       const status = chat.status.value;
-      route.ttl = chat.ttl.value;
+      const ttl = chat.ttl.value;
+      if (ttl !== route.ttl) {
+        route.ttl = ttl;
+        if (!OVER.includes(status)) persistRoute(route);
+      }
       if (status === "open") {
         route.connected = true;
         if (!chat.group) {
@@ -289,23 +336,28 @@ export function startConversation(opts: {
   passphrase?: string;
   ttl: number;
 }): void {
+  if (!makeWay()) return;
   manualCodes.value = [];
   const conv = Conversation.create(rendezvous(), { ...opts, name: myName }, linkHooks());
   showChat(conv);
 }
 
 /** Opens a drop (the drop code loads on first use). */
-export async function openDrop(fragment: string, passphrase?: string): Promise<void> {
-  const { IncomingDrop } = await import("./drop");
-  try {
-    const drop = /^\d+\.r\./.test(fragment)
-      ? IncomingDrop.sealed(fragment)
-      : IncomingDrop.link(fragment, passphrase);
-    view.value = { name: "dropReceive", drop };
-    if (passphrase) askPassphraseAgain(drop, fragment);
-  } catch {
-    view.value = { name: "join", error: "invalidLink" };
-  }
+export function openDrop(fragment: string, passphrase?: string): void {
+  later(
+    () => import("./drop"),
+    ({ IncomingDrop }) => {
+      try {
+        const drop = /^\d+\.r\./.test(fragment)
+          ? IncomingDrop.sealed(fragment)
+          : IncomingDrop.link(fragment, passphrase);
+        view.value = { name: "dropReceive", drop };
+        if (passphrase) askPassphraseAgain(drop, fragment);
+      } catch {
+        view.value = { name: "join", error: "invalidLink" };
+      }
+    },
+  );
 }
 
 /** A wrong passphrase leads back to its question: the link is no longer in the address bar. */
@@ -324,13 +376,16 @@ function askPassphraseAgain(drop: IncomingDrop, fragment: string): void {
 /** Something a reload would interrupt is on screen or connected. */
 export function inUse(): boolean {
   return (
-    ["chat", "drop", "dropReceive"].includes(view.value.name) || (book?.chats.value.size ?? 0) > 0
+    ["chat", "drop", "dropReceive"].includes(view.value.name) ||
+    !!running() ||
+    (book?.chats.value.size ?? 0) > 0
   );
 }
 
 export function openLink(input: string): void {
+  if (!makeWay()) return;
   if (/^\d+\.r\./.test(input.slice(input.lastIndexOf("#") + 1))) {
-    void openDrop(input.slice(input.lastIndexOf("#") + 1));
+    openDrop(input.slice(input.lastIndexOf("#") + 1));
     return;
   }
   let info: ReturnType<typeof linkInfo>;
@@ -339,7 +394,10 @@ export function openLink(input: string): void {
   } catch (e) {
     const room = restoring ? undefined : typedRoom(input);
     if (room) {
-      void import("./room-flow").then((m) => m.findRoom(room));
+      later(
+        () => import("./room-flow"),
+        (m) => void m.findRoom(room),
+      );
       return;
     }
     if (restoring) {
@@ -363,7 +421,7 @@ export function openLink(input: string): void {
     return;
   }
   if (info.mode === "drop") {
-    void openDrop(info.fragment);
+    openDrop(info.fragment);
     return;
   }
   joinLink(info.fragment);
@@ -384,7 +442,10 @@ export function joinLink(fragment: string, passphrase?: string): void {
   try {
     const saved = restoring?.fragment === fragment ? restoring : null;
     if (linkInfo(fragment).mode === "room") {
-      void import("./room-flow").then((m) => m.enterRoom(fragment, passphrase, saved));
+      later(
+        () => import("./room-flow"),
+        (m) => void m.enterRoom(fragment, passphrase, saved),
+      );
       return;
     }
     const opts = {

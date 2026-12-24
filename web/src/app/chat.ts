@@ -7,7 +7,7 @@
  * (then contacts.ts copies them into the encrypted vault).
  */
 import { batch, computed, signal } from "@preact/signals";
-import { type EstablishedResult, hush, Lane } from "../core/wasm";
+import { type EstablishedResult, hush, Kind, Lane } from "../core/wasm";
 import type { DropManifest, DropSink, Locator } from "../drop/seal";
 import { equalBytes, fromB64u, toB64u, toHex } from "../lib/bytes";
 import type { RtcLink } from "../net/peer";
@@ -21,6 +21,7 @@ import {
   hashFile,
   newFileItem,
   PREVIEWABLE,
+  STALL_MS,
   streamFile,
 } from "./files";
 import { PeerConn } from "./peer";
@@ -79,6 +80,19 @@ export interface Pending {
   bind: (p: PeerConn) => void;
 }
 
+/** One of theirs, asked for as a sealed copy. */
+interface SealedWait {
+  item: FileItem;
+  /** When it was asked for, or last made progress once it is being fetched. */
+  at: number;
+  /** The sender said where it is: the rest is between us and the blob servers. */
+  fetching: boolean;
+  abort: AbortController;
+}
+
+/** The sender uploads a sealed copy whole before it says where: a slow uplink, in bytes per ms. */
+const SLOW_UPLINK = (128 * 1024) / 1000;
+
 export abstract class Chat {
   readonly status = signal<ChatStatus>("waiting");
   readonly peers = signal<PeerConn[]>([]);
@@ -89,19 +103,24 @@ export abstract class Chat {
   readonly connected = computed(() => this.peers.value.some((p) => p.state.value !== "closed"));
   abstract readonly group: boolean;
 
-  private readonly outgoing = new Map<string, File>();
+  protected readonly outgoing = new Map<string, File>();
   private readonly downloads = new Map<string, Download>();
   /** Downloads asked for before the direct link opened (the offer may come through the relays). */
   private readonly wanted = new Set<FileItem>();
   /** Files being sent, by peer and id: asking again while one runs does not start another. */
-  private readonly streaming = new Set<string>();
+  private readonly streaming = new Map<string, { stopped: boolean; done: Promise<void> }>();
   /** Sealed copies of our files on blob servers (for peers without a direct path), by id. */
   private readonly dropped = new Map<
     string,
     Promise<{ locator: Locator; key: Uint8Array; manifest: DropManifest }>
   >();
+  /**
+   * When each peer last sent something of a file. One may send those we asked for one after the
+   * other: a file that waits for its turn has not stalled.
+   */
+  private readonly movedAt = new WeakMap<PeerConn, number>();
   /** Theirs, asked for as a sealed copy. */
-  private readonly dropWait = new Map<string, FileItem>();
+  private readonly dropWait = new Map<string, SealedWait>();
   protected readonly timers: ReturnType<typeof setInterval>[] = [];
   protected finished = false;
 
@@ -146,8 +165,15 @@ export abstract class Chat {
     name: string,
     pending: Pending,
   ): PeerConn | null {
-    if (this.finished) {
+    if (this.finished || !this.makeRoom()) {
       pending.rtc.close();
+      if (!this.finished) {
+        // The other side may already count us in: it hears that this session is over.
+        const channel = res.session.channel();
+        const bye = res.session.close();
+        if (bye) this.rendezvous.send(channel, Kind.SESSION, bye);
+        channel.free();
+      }
       res.session.free();
       return null;
     }
@@ -160,15 +186,7 @@ export abstract class Chat {
       {
         onMessage: (p, lane, data) => this.onMessage(p, lane, data),
         onClosed: (p, byPeer) => this.onPeerClosed(p, byPeer),
-        onState: (p) => {
-          this.peers.value = [...this.peers.value];
-          if (p.state.value !== "direct") return;
-          for (const item of this.wanted) {
-            if (item.owner !== p) continue;
-            this.wanted.delete(item);
-            this.download(item);
-          }
-        },
+        onState: (p) => this.onPeerState(p),
       },
       this.uniqueName(name, null),
     );
@@ -179,9 +197,29 @@ export abstract class Chat {
     });
     if (this.group) this.notice(`${peer.name.value || t("someone")} ${t("joinedSuffix")}`);
     void peer.send(Lane.CTRL, encodeJson({ t: "name", name: this.myName() })).catch(() => {});
-    if (this.locked.value)
+    if (this.tellsLock())
       void peer.send(Lane.CTRL, encodeJson({ t: "lock", locked: true })).catch(() => {});
     return peer;
+  }
+
+  /** Whether one more peer can be installed, now that its handshake is done. */
+  protected makeRoom(): boolean {
+    return true;
+  }
+
+  /** Whether someone who comes in hears from us that the conversation is locked. */
+  protected tellsLock(): boolean {
+    return this.locked.value;
+  }
+
+  protected onPeerState(peer: PeerConn): void {
+    this.peers.value = [...this.peers.value];
+    if (peer.state.value !== "direct") return;
+    for (const item of this.wanted) {
+      if (item.owner !== peer) continue;
+      this.wanted.delete(item);
+      this.download(item);
+    }
   }
 
   protected onPeerClosed(peer: PeerConn, byPeer: boolean): void {
@@ -203,6 +241,9 @@ export abstract class Chat {
   /** A member of a room let someone in, or did not (room.ts); nothing to decide elsewhere. */
   protected onDecision(_peer: PeerConn, _verdict: "admit" | "refuse", _hs1: string): void {}
 
+  /** A member of a room says whether more shared files come (room.ts). */
+  protected onShared(_peer: PeerConn, _more: boolean, _missing: number): void {}
+
   // ----------------------------------------------------------------------------------------
   // Incoming
 
@@ -216,10 +257,13 @@ export abstract class Chat {
     } else if (lane === Lane.FILE) {
       const c = decodeChunk(data);
       if (!c) return;
+      this.movedAt.set(peer, Date.now());
       const key = `${toHex(peer.tag)}/${c.id}`;
       const dl = this.downloads.get(key);
       if (!dl?.add(c.index, c.data)) return;
       this.downloads.delete(key);
+      // What is left of a file we cannot use any more would only hold back a new attempt.
+      if (dl.item.state.value === "failed") this.cancelFile(peer, c.id);
       // Tell the sender it arrived intact (the CLI's `hush send` exits on it).
       if (dl.item.state.value === "done" && dl.acknowledge) void this.acknowledgeFile(dl.item);
     }
@@ -317,24 +361,19 @@ export abstract class Chat {
       }
       case "file-get": {
         const file = this.outgoing.get(m.id);
-        const key = `${toHex(peer.tag)}/${m.id}`;
-        if (!file || this.streaming.has(key)) break;
-        this.streaming.add(key);
-        // Stops if the file goes meanwhile (deleted, expired, conversation ended).
-        await streamFile(file, m.id, peer, () => this.outgoing.get(m.id) === file)
-          .catch(() =>
-            peer.send(Lane.CHAT, encodeJson({ t: "file-cancel", id: m.id })).catch(() => {}),
-          )
-          .finally(() => this.streaming.delete(key));
+        if (file) await this.stream(file, m.id, peer);
+        else this.cancelFile(peer, m.id);
         break;
       }
       case "file-cancel": {
-        this.downloads.get(`${toHex(peer.tag)}/${m.id}`)?.fail();
+        const key = `${toHex(peer.tag)}/${m.id}`;
+        // Ours, that they gave up; or theirs, that will not come.
+        const sending = this.streaming.get(key);
+        if (sending) sending.stopped = true;
+        const dl = this.downloads.get(key);
+        if (dl) this.release(dl.item);
         const waiting = this.dropWait.get(m.id);
-        if (waiting?.owner === peer) {
-          this.dropWait.delete(m.id);
-          waiting.state.value = "failed";
-        }
+        if (waiting?.item.owner === peer) this.release(waiting.item);
         break;
       }
       case "file-end": {
@@ -348,7 +387,71 @@ export abstract class Chat {
       case "file-drop":
         await this.fetchSealed(peer, m);
         break;
+      case "shared":
+        this.onShared(peer, m.more, m.missing ?? 0);
+        break;
     }
+  }
+
+  /** Streams one of our files to a peer, once at a time. */
+  private async stream(file: File, id: string, peer: PeerConn): Promise<void> {
+    const key = `${toHex(peer.tag)}/${id}`;
+    const before = this.streaming.get(key);
+    if (before && !before.stopped) return;
+    const run = { stopped: false, done: Promise.resolve() };
+    this.streaming.set(key, run);
+    run.done = (async () => {
+      await before?.done; // the attempt they gave up: two streams would mix their chunks
+      try {
+        // Stops if the file goes meanwhile (deleted, expired, conversation ended).
+        await streamFile(
+          file,
+          id,
+          peer,
+          () => !run.stopped && !this.finished && this.outgoing.get(id) === file,
+        );
+      } catch {
+        if (!run.stopped) this.cancelFile(peer, id);
+      }
+      if (this.streaming.get(key) === run) this.streaming.delete(key);
+    })();
+    await run.done;
+  }
+
+  /** Lets go of a file being received: it failed, and can be asked for again. */
+  private release(item: FileItem): boolean {
+    const key = `${toHex(item.owner?.tag ?? new Uint8Array(0))}/${item.id}`;
+    const dl = this.downloads.get(key);
+    const waiting = this.dropWait.get(item.id);
+    if (dl?.item === item) {
+      this.downloads.delete(key);
+      dl.fail();
+      return true;
+    }
+    if (waiting?.item === item) {
+      this.dropWait.delete(item.id);
+      waiting.abort.abort();
+      item.sealed.value = false;
+      item.state.value = "failed";
+      return true;
+    }
+    return false;
+  }
+
+  /** Gives up a file being received, and tells its sender. */
+  abandon(item: FileItem): void {
+    this.wanted.delete(item);
+    if (this.release(item) && item.owner) this.cancelFile(item.owner, item.id);
+  }
+
+  /** Tells a peer that a file it asked for will not come, or that we do not wait for one. */
+  private cancelFile(peer: PeerConn, id: string): void {
+    void peer.send(Lane.CHAT, encodeJson({ t: "file-cancel", id })).catch(() => {});
+  }
+
+  /** Whether a copy of one of our files may be left on blob servers. */
+  protected sealable(_id: string): boolean {
+    return true;
   }
 
   /** A peer without a direct path asks for one of our files: seal it once on the blob servers. */
@@ -356,9 +459,8 @@ export abstract class Chat {
     const file = this.outgoing.get(id);
     const item = this.items.value.find((i) => i.id === id && i.from === null)?.file;
     const servers = blossomServers();
-    if (!file || !item) return;
-    if (servers.length === 0) {
-      void peer.send(Lane.CHAT, encodeJson({ t: "file-cancel", id })).catch(() => {});
+    if (!file || !item || servers.length === 0 || !this.sealable(id)) {
+      this.cancelFile(peer, id);
       return;
     }
     let job = this.dropped.get(id);
@@ -378,6 +480,7 @@ export abstract class Chat {
     try {
       const { locator, key } = await job;
       if (this.finished) return;
+      if (this.outgoing.get(id) !== file) throw new Error("gone"); // while it was uploading
       await peer.send(
         Lane.CHAT,
         encodeJson({
@@ -389,7 +492,7 @@ export abstract class Chat {
         }),
       );
     } catch {
-      void peer.send(Lane.CHAT, encodeJson({ t: "file-cancel", id })).catch(() => {});
+      this.cancelFile(peer, id);
     }
   }
 
@@ -398,27 +501,32 @@ export abstract class Chat {
     peer: PeerConn,
     m: { id: string; hdr: string; srv: string[]; k: string },
   ): Promise<void> {
-    const item = this.dropWait.get(m.id);
-    if (!item || item.owner !== peer) return;
-    this.dropWait.delete(m.id);
-    const { cleanHost } = await import("../drop/blossom");
-    const {
-      deleteDrop,
-      download: downloadDrop,
-      fetchHeader,
-      readManifest,
-    } = await import("../drop/seal");
+    const wait = this.dropWait.get(m.id);
+    if (!wait || wait.item.owner !== peer || wait.fetching) return;
+    const { item, abort } = wait;
+    wait.fetching = true;
+    wait.at = Date.now();
+    this.movedAt.set(peer, wait.at);
+    const code = await Promise.all([import("../drop/blossom"), import("../drop/seal")]).catch(
+      () => null,
+    );
+    if (this.dropWait.get(m.id) !== wait) return;
+    if (!code) {
+      this.release(item);
+      return;
+    }
+    const [{ cleanHost }, { deleteDrop, download: downloadDrop, fetchHeader, readManifest }] = code;
     // Only from servers we chose ourselves: a peer must not make us contact a server of its
     // choosing (it would learn our IP address, which TURN-only mode hides).
     const mine = new Set(blossomServers());
     const servers = m.srv.map(cleanHost).filter((h): h is string => !!h && mine.has(h));
     if (servers.length === 0) {
-      item.state.value = "failed";
+      this.release(item);
       return;
     }
     const locator: Locator = { header: fromB64u(m.hdr), servers };
     try {
-      const header = await fetchHeader(locator);
+      const header = await fetchHeader(locator, abort.signal);
       const opener = hush().dropOpenKey(header, fromB64u(m.k), Date.now());
       const manifest = readManifest(opener);
       const [f] = manifest.files;
@@ -441,9 +549,18 @@ export abstract class Chat {
           parts.length = 0;
         },
       };
-      await downloadDrop(opener, locator, sink, (done, total) => {
-        item.progress.value = total ? done / total : 1;
-      });
+      await downloadDrop(
+        opener,
+        locator,
+        sink,
+        (done, total) => {
+          wait.at = Date.now();
+          item.progress.value = total ? done / total : 1;
+        },
+        abort.signal,
+      );
+      if (this.dropWait.get(m.id) !== wait) return;
+      this.dropWait.delete(m.id);
       if (this.finished || !this.items.value.some((i) => i.file === item)) return;
       const type = PREVIEWABLE.test(item.mime) ? item.mime : "application/octet-stream";
       item.blob = new Blob(parts as BlobPart[], { type });
@@ -453,7 +570,7 @@ export abstract class Chat {
       if (manifest.once) void deleteDrop(manifest, locator).catch(() => {});
       opener.free();
     } catch {
-      item.state.value = "failed";
+      if (this.dropWait.get(m.id) === wait) this.release(item);
     }
   }
 
@@ -485,15 +602,20 @@ export abstract class Chat {
     this.setItems([...this.items.value, item]);
   }
 
-  /** Replaces the list, letting go of the oldest items beyond `MAX_ITEMS`. */
   protected get itemLimit(): number {
     return MAX_ITEMS;
   }
 
+  /** Those of `items` that are too many: the oldest ones. */
+  protected excess(items: ChatItem[]): ChatItem[] {
+    return items.slice(0, Math.max(0, items.length - this.itemLimit));
+  }
+
+  /** Replaces the list, letting go of what is too much. */
   protected setItems(items: ChatItem[]): void {
-    const over = items.length - this.itemLimit;
-    if (over > 0) for (const i of items.splice(0, over)) this.forget(i);
-    this.items.value = items;
+    const over = new Set(this.excess(items));
+    for (const i of over) this.forget(i);
+    this.items.value = over.size ? items.filter((i) => !over.has(i)) : items;
   }
 
   private has(id: string): boolean {
@@ -510,7 +632,7 @@ export abstract class Chat {
   }
 
   /** Lets go of an item's file: its object URL, our copy to send, a download under way. */
-  private forget(i: ChatItem): void {
+  protected forget(i: ChatItem): void {
     const f = i.file;
     if (!f) return;
     if (f.url.value) URL.revokeObjectURL(f.url.value);
@@ -521,9 +643,7 @@ export abstract class Chat {
       return;
     }
     this.wanted.delete(f);
-    const key = `${toHex(f.owner.tag)}/${f.id}`;
-    this.downloads.get(key)?.fail();
-    this.downloads.delete(key);
+    this.release(f);
   }
 
   /** A system line in the conversation (e.g. "Bob is in your contacts."). */
@@ -566,12 +686,14 @@ export abstract class Chat {
     await Promise.all(this.live().map((p) => p.send(Lane.CHAT, data).catch(() => {})));
   }
 
-  /** Offers one of our files; `path` places it in a folder (`album/2024/a.jpg`). */
-  async sendFile(file: File, path?: string): Promise<void> {
-    if (this.finished) return;
+  /** One of our files as the conversation shows it, still to be hashed. */
+  protected ownFile(
+    file: File,
+    path: string | undefined,
+    ttl: number,
+  ): ChatItem & { file: FileItem } {
     const id = newId();
     const ts = Date.now();
-    const ttl = this.ttl.value;
     const name = (path ? path.split("/").pop() : file.name) || file.name || "file";
     const item = newFileItem(
       {
@@ -585,15 +707,32 @@ export abstract class Chat {
       null,
     );
     item.state.value = "sending";
-    this.push({
+    return {
       id,
       from: null,
       author: this.myName(),
       ts,
       file: item,
       ...(ttl ? { expiresAt: ts + ttl * 1000 } : {}),
-    });
-    item.sha256 = await hashFile(file);
+    };
+  }
+
+  /**
+   * Offers one of our files; `path` places it in a folder (`album/2024/a.jpg`). Throws when the
+   * file cannot be read (its item then says so).
+   */
+  async sendFile(file: File, path?: string): Promise<void> {
+    if (this.finished) return;
+    const ttl = this.ttl.value;
+    const sent = this.ownFile(file, path, ttl);
+    const { id, ts, file: item } = sent;
+    this.push(sent);
+    try {
+      item.sha256 = await hashFile(file);
+    } catch (e) {
+      item.state.value = "failed"; // moved or changed since it was chosen
+      throw e;
+    }
     // Deleted, expired or ended while it was being hashed: nothing to keep or offer.
     if (this.finished || !this.items.value.some((i) => i.file === item)) return;
     item.url.value = URL.createObjectURL(file);
@@ -622,7 +761,9 @@ export abstract class Chat {
       return;
     }
     this.downloads.set(`${toHex(peer.tag)}/${item.id}`, dl);
-    void peer.send(Lane.CHAT, encodeJson({ t: "file-get", id: item.id })).catch(() => dl.fail());
+    void peer
+      .send(Lane.CHAT, encodeJson({ t: "file-get", id: item.id }))
+      .catch(() => this.release(item));
   }
 
   /** A drop calls this only once its complete verified archive/file has been saved. */
@@ -638,13 +779,18 @@ export abstract class Chat {
       item.state.value = "failed";
       return;
     }
-    this.dropWait.set(item.id, item);
+    this.dropWait.set(item.id, {
+      item,
+      at: Date.now(),
+      fetching: false,
+      abort: new AbortController(),
+    });
     item.sealed.value = true;
     item.state.value = "downloading";
     item.progress.value = 0;
-    void peer.send(Lane.CHAT, encodeJson({ t: "file-drop-req", id: item.id })).catch(() => {
-      item.state.value = "failed";
-    });
+    void peer
+      .send(Lane.CHAT, encodeJson({ t: "file-drop-req", id: item.id }))
+      .catch(() => this.release(item));
   }
 
   /** "The emojis match" (or not: then that session is ended at once). */
@@ -683,6 +829,24 @@ export abstract class Chat {
   protected sweep(): void {
     const now = Date.now();
     this.remove((i) => !!i.expiresAt && i.expiresAt <= now);
+    const waits = [...this.dropWait.values()];
+    // What the peers still have to upload: nothing of it shows until they are done with one.
+    const uploads = new Map<PeerConn | null, number>();
+    for (const { item, fetching } of waits)
+      if (!fetching) uploads.set(item.owner, (uploads.get(item.owner) ?? 0) + item.size);
+    const silent = (item: FileItem, at: number) =>
+      now - Math.max(at, this.lastMoved(item)) >=
+      STALL_MS + (uploads.get(item.owner) ?? 0) / SLOW_UPLINK;
+    const stalled = [
+      ...[...this.downloads.values()].filter((dl) => silent(dl.item, dl.at)),
+      ...waits.filter((w) => (w.fetching ? now - w.at >= STALL_MS : silent(w.item, w.at))),
+    ];
+    for (const { item } of stalled) this.abandon(item);
+  }
+
+  /** When the sender of a file last sent something, of that file or another. */
+  lastMoved(item: FileItem): number {
+    return (item.owner && this.movedAt.get(item.owner)) || 0;
   }
 
   /** Ends the conversation for everyone: erases keys, messages and files. */
