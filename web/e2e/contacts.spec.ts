@@ -92,7 +92,8 @@ test("add someone by identifier, with their consent", async ({ browser }) => {
   await alice.page.getByRole("button", { name: "Create my identifier" }).click();
   await alice.page.getByRole("button", { name: "Back", exact: true }).click();
   await alice.page.getByRole("button", { name: "Contacts" }).click();
-  await alice.page.getByTestId("add-id").fill(`${id.slice(0, 20)}x${id.slice(21)}`);
+  const typo = id[20] === "x" ? "y" : "x";
+  await alice.page.getByTestId("add-id").fill(`${id.slice(0, 20)}${typo}${id.slice(21)}`);
   await alice.page.getByRole("button", { name: "Talk" }).click();
   await expect(alice.page.getByText("Invalid identifier (typo?).")).toBeVisible();
   await alice.page.getByTestId("add-id").fill(id);

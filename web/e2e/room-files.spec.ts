@@ -130,11 +130,6 @@ test("an ID that is taken does not lose the chosen files", async ({ browser }) =
   await openRoom(bob, id);
   await open(alice);
   await shareFolder(alice, id);
-  // The files were checked: they stay as they are until the room is open.
-  for (const name of ["Choose files", "Choose a folder"])
-    await expect(alice.page.getByRole("button", { name })).toBeDisabled();
-  await expect(alice.page.getByRole("button", { name: "Remove" }).first()).toBeDisabled();
-  await dropFiles(alice, "[data-testid=dropzone]", ["late.txt"]);
   await expect(alice.page.getByText(`“${id}” is already open`)).toBeVisible();
   await expect(alice.page.getByRole("button", { name: "Choose files" })).toBeEnabled();
   await expect(alice.page.getByText("2 file(s)")).toBeVisible();
@@ -142,6 +137,12 @@ test("an ID that is taken does not lose the chosen files", async ({ browser }) =
   await expect(alice.page.getByLabel("Room ID")).toBeFocused();
   await alice.page.getByRole("button", { name: "Make it unique" }).click();
   await alice.page.getByRole("button", { name: "Open the room" }).click();
+  // The files were checked: they stay as they are until the room is open, which
+  // takes about 6 s when nobody answers.
+  for (const name of ["Choose files", "Choose a folder"])
+    await expect(alice.page.getByRole("button", { name })).toBeDisabled();
+  await expect(alice.page.getByRole("button", { name: "Remove" }).first()).toBeDisabled();
+  await dropFiles(alice, "[data-testid=dropzone]", ["late.txt"]);
   await expect(alice.page.getByTestId("room-id")).toHaveText(new RegExp(`^${id}-[a-z0-9]{6}$`));
   await expect(group(alice)).toContainText("2 file(s)");
   await close(alice, bob);
