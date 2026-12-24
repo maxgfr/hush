@@ -7,6 +7,7 @@ import type { Conversation } from "./conversation";
 import { type DropTarget, IncomingDrop, OutgoingDrop } from "./drop";
 import { newFileItem } from "./files";
 import type { PeerConn } from "./peer";
+import { settings } from "./settings";
 import type { Contact } from "./store";
 
 const HOST = "localhost:9";
@@ -194,5 +195,28 @@ test("only a file the person picked is known to be on disk", async () => {
     expect((await openWriter("a.bin", IN_MEMORY + 1, "text/plain")).certain).toBe(true);
   } finally {
     globalThis.window = before;
+  }
+});
+
+test("a link made without any server does not say that a copy waits there", async () => {
+  // The servers were removed in another tab, after this page offered to keep a copy.
+  const before = { settings: settings.value, location: globalThis.location };
+  settings.value = { ...settings.value, blossom: [] };
+  globalThis.location = new URL("https://hush.test/") as unknown as Location;
+  const drop = new OutgoingDrop([{ file: new File(["x"], "a.txt"), path: "a.txt" }], {
+    ttlMin: 60,
+    once: false,
+    p2pOnly: false,
+    target: { kind: "link" },
+  });
+  (drop as unknown as { host(): void }).host = () => {}; // no network here
+  try {
+    await drop.start();
+    expect(drop.phase.value).toBe("ready");
+    expect(drop.copyUnavailable.value).toBe(true);
+  } finally {
+    drop.close();
+    settings.value = before.settings;
+    globalThis.location = before.location;
   }
 });

@@ -128,6 +128,8 @@ export class OutgoingDrop {
     const core = hush();
     const pass = this.opts.passphrase || undefined;
     const servers = this.opts.p2pOnly ? [] : blossomServers();
+    // The servers were turned off in another tab since this page offered to keep a copy.
+    if (!servers.length && !this.opts.p2pOnly) this.copyUnavailable.value = true;
     let fragment = core.dropLinkNew(this.opts.ttlMin, !!pass, Date.now());
     if (servers.length) {
       this.prepared = await prepare(
