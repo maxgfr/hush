@@ -104,8 +104,9 @@ const TURN_SECRET = "turn-credential";
 
 /** Saves the TURN server, its credential sealed apart. False if any of it could not be kept. */
 export async function saveTurn(turn: Settings["turn"]): Promise<boolean> {
-  const stored = saveSettings({ turn });
-  return (await writeSecret(TURN_SECRET, turn?.credential ?? "")) && stored;
+  // The credential first: another tab reads it as soon as it hears of the new login.
+  const sealed = await writeSecret(TURN_SECRET, turn?.credential ?? "");
+  return saveSettings({ turn }) && sealed;
 }
 
 /**

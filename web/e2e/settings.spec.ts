@@ -84,6 +84,7 @@ test("the network form saved in one tab does not undo what another tab saved", a
   await expect(alice.page.getByRole("textbox", { name: "Trackers" })).toHaveValue(
     "wss://half.typed.example",
   );
+  await expect(alice.page.getByPlaceholder("credential")).toHaveValue("hunter2-turn");
   await alice.page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(alice.page.getByRole("button", { name: "Saved" })).toBeVisible();
   await alice.page.reload();
