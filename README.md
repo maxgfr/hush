@@ -2,6 +2,8 @@
 
 **Talk without leaving a trace.** Create a link, send it, talk. Everything is end-to-end encrypted with hybrid post-quantum cryptography ([pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`), there is no account and no server, and when you end the conversation every key is erased.
 
+[![Demo: two friends plan a surprise party in a private conversation opened with a link, check five emojis, share a picture, then end it and everything is erased](docs/demo.webp)](https://hush.maxgfr.fr/)
+
 **→ [hush.maxgfr.fr](https://hush.maxgfr.fr/)** · installable as an app (PWA) · CLI: `brew install maxgfr/tap/hush`
 
 ## How it works
