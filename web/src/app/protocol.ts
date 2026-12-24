@@ -24,7 +24,9 @@ export type CtrlMessage =
   | { t: "name"; name: string }
   | { t: "card"; card: string }
   | { t: "lock"; locked: boolean }
-  | { t: "resume"; fragment: string };
+  | { t: "resume"; fragment: string }
+  /** Someone who knocked at a room may enter, or not: `hs1` is the hash of their HS1. */
+  | { t: "admit" | "refuse"; hs1: string };
 
 export type ChatMessage =
   | { t: "msg"; id: string; ts: number; text: string; ttl?: number }
@@ -174,6 +176,9 @@ export function decodeCtrl(data: Uint8Array): CtrlMessage | null {
       return isStr(o.fragment, 256) && /^\d+\.s\.[A-Za-z0-9_-]{43}\.[0-9a-z]+$/.test(o.fragment)
         ? { t: "resume", fragment: o.fragment }
         : null;
+    case "admit":
+    case "refuse":
+      return isB64u32(o.hs1) ? { t: o.t, hs1: o.hs1 } : null;
     default:
       return null;
   }

@@ -41,6 +41,7 @@ export type ChatStatus =
   | "connecting" // a handshake is under way
   | "open" // at least one peer
   | "taken" // a one-to-one link someone else already opened
+  | "refused" // a room whose members did not let us in
   | "expired"
   | "ended" // we ended it
   | "left"; // the other person ended it (one-to-one)
@@ -199,6 +200,9 @@ export abstract class Chat {
   /** The last peer of a group left. */
   protected onEmpty(): void {}
 
+  /** A member of a room let someone in, or did not (room.ts); nothing to decide elsewhere. */
+  protected onDecision(_peer: PeerConn, _verdict: "admit" | "refuse", _hs1: string): void {}
+
   // ----------------------------------------------------------------------------------------
   // Incoming
 
@@ -255,6 +259,10 @@ export abstract class Chat {
         } catch {
           // malformed card: ignored
         }
+        break;
+      case "admit":
+      case "refuse":
+        this.onDecision(peer, m.t, m.hs1);
         break;
     }
   }
@@ -462,7 +470,7 @@ export abstract class Chat {
   }
 
   /** A peer's name, made distinct from every other member's (and ours) in a group. */
-  private uniqueName(name: string, peer: PeerConn | null): string {
+  protected uniqueName(name: string, peer: PeerConn | null): string {
     if (!this.group || !name) return name;
     const taken = new Set(
       [this.myName(), ...this.peers.value.filter((p) => p !== peer).map((p) => p.name.value)].map(

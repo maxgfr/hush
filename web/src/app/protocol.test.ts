@@ -80,6 +80,12 @@ describe("application protocol", () => {
   test("control messages and handshake payloads", () => {
     expect(decodeCtrl(json({ t: "verified" }))).toEqual({ t: "verified" });
     expect(decodeCtrl(json({ t: "lock", locked: "yes" }))).toBeNull();
+    const hs1 = "aB_-".repeat(10).concat("abc");
+    for (const t of ["admit", "refuse"]) {
+      expect(decodeCtrl(json({ t, hs1, extra: 1 }))).toEqual({ t, hs1 } as never);
+      for (const bad of [`${hs1}a`, hs1.slice(1), hs1.replace("_", "+"), 7, null, undefined])
+        expect(decodeCtrl(json({ t, hs1: bad }))).toBeNull();
+    }
     expect(decodeHello(json({ v: 1, name: "Bob", sdp: "v=0" }))).toEqual({
       v: 1,
       name: "Bob",

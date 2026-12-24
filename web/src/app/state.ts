@@ -14,9 +14,12 @@ import { initStore } from "./store";
 
 export type View =
   | { name: "home" }
-  | { name: "new" }
+  /** `room`: a room's id to open. */
+  | { name: "new"; room?: string }
   | { name: "join"; error?: string }
   | { name: "passphrase"; fragment: string; error?: string; drop?: boolean }
+  /** On the way into a room. */
+  | { name: "room"; id: string; step: "looking" | "nobody" | "entering" }
   | { name: "drop"; entries?: DropEntry[] }
   | { name: "dropReceive"; drop: IncomingDrop }
   | { name: "chat"; chat: Chat }
@@ -26,6 +29,11 @@ export type View =
   | { name: "settings" };
 
 export const view = signal<View>({ name: "home" });
+
+/** What a reload was bringing back is on screen, or could not be. */
+export function endRestoring(): void {
+  restoring = null;
+}
 
 /** Navigates to a screen. */
 export function go(v: View): void {
@@ -108,7 +116,7 @@ function prepareResume(chat: Conversation, fragment: string): void {
   });
 }
 
-function linkHooks(): ChatHooks {
+export function linkHooks(): ChatHooks {
   return {
     ...contactsManager().hooks,
     onResume: (chat, peer, fragment) => {
@@ -185,6 +193,9 @@ export async function boot(): Promise<void> {
   });
 }
 
+/** Statuses a conversation does not come back from. */
+const OVER: readonly ChatStatus[] = ["ended", "left", "taken", "refused", "expired"];
+
 /** Shows a chat and follows it to its end. The URL contains only a local
  * route id; private link capabilities are kept in this tab's sessionStorage. */
 export function showChat(chat: Chat, saved?: ConversationRoute): void {
@@ -229,7 +240,7 @@ export function showChat(chat: Chat, saved?: ConversationRoute): void {
           }
         }
       }
-      if (status === "ended" || status === "left" || status === "taken" || status === "expired") {
+      if (OVER.includes(status)) {
         queueMicrotask(() => {
           if (active === context) releaseActive();
           if (view.value.name === "chat" && view.value.chat === chat)
@@ -240,7 +251,7 @@ export function showChat(chat: Chat, saved?: ConversationRoute): void {
   } else {
     const stop = effect(() => {
       const status = chat.status.value;
-      if (status === "ended" || status === "left" || status === "taken" || status === "expired") {
+      if (OVER.includes(status)) {
         queueMicrotask(() => stop());
         if (view.value.name === "chat" && view.value.chat === chat)
           view.value = { name: "ended", status };
@@ -326,6 +337,11 @@ export function openLink(input: string): void {
   try {
     info = linkInfo(input);
   } catch (e) {
+    const room = restoring ? undefined : typedRoom(input);
+    if (room) {
+      void import("./room-flow").then((m) => m.findRoom(room));
+      return;
+    }
     if (restoring) {
       restoring = null;
       clearRoute();
@@ -353,11 +369,24 @@ export function openLink(input: string): void {
   joinLink(info.fragment);
 }
 
+/** The id of a room typed (or scanned) without its link, in its canonical form. */
+function typedRoom(input: string): string | undefined {
+  try {
+    return linkInfo(hush().roomFragment(input, false)).room;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Joins a link (with its passphrase, if any). Argon2id makes this take a second. */
 export function joinLink(fragment: string, passphrase?: string): void {
   manualCodes.value = [];
   try {
     const saved = restoring?.fragment === fragment ? restoring : null;
+    if (linkInfo(fragment).mode === "room") {
+      void import("./room-flow").then((m) => m.enterRoom(fragment, passphrase, saved));
+      return;
+    }
     const opts = {
       ...(passphrase ? { passphrase } : {}),
       name: myName,

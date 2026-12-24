@@ -19,6 +19,7 @@ export type {
   LinkJoiner,
   LinkJoinerReady,
   LinkSecrets,
+  RoomRoot,
   Session,
   Vault,
 } from "./pkg/hush_wasm.js";
@@ -76,12 +77,15 @@ export function coreError(e: unknown): CoreError | null {
 // Shapes of the plain objects the core returns.
 
 export interface LinkInfo {
-  mode: "direct" | "group" | "drop";
+  mode: "direct" | "group" | "drop" | "room";
+  /** `Infinity` for a room, which never expires. */
   expiresMs: number;
   passphrase: boolean;
   fragment: string;
   /** Drop links: where the sealed copy is stored. */
   locator?: { header: Uint8Array; servers: string[] };
+  /** Rooms: their id. */
+  room?: string;
 }
 
 export interface OpenedEnvelope {
@@ -129,6 +133,7 @@ export const Kind = {
   LOOKUP: 10,
   BUNDLE: 11,
   REQUEST: 12,
+  KNOCK: 13,
 } as const;
 
 /** Session lanes (crates/hush-core/src/session.rs). */

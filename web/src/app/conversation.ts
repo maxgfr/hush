@@ -1,7 +1,8 @@
 /**
  * A conversation opened from a link: one-to-one (the first person to open
  * the link takes it) or a group (everyone holding the link joins a full mesh
- * of pairwise sessions, until the room is locked).
+ * of pairwise sessions, until the room is locked). A room under a chosen id
+ * is a group too, with its own way in: see room.ts.
  *
  * Link handshake, as seen from here (crates/hush-core/src/handshake.rs):
  *   joiner  ──HS1 {name}────────────▶ every member (creator first)
@@ -35,7 +36,7 @@ import { decodeHello, encodeJson } from "./protocol";
 export type { ChatItem, ChatStatus } from "./chat";
 
 const RESEND_MS = 6000;
-const GROUP_RESENDS = 5;
+export const GROUP_RESENDS = 5;
 export const MAX_GROUP = 16;
 /** Handshakes in flight at once, and how long one may wait for its last message. */
 const MAX_PENDING = 4;
@@ -57,16 +58,16 @@ export class Conversation extends Chat {
     return this.fragment.startsWith("3.d.") ? 4096 : super.itemLimit;
   }
 
-  private readonly channel: Channel;
+  protected readonly channel: Channel;
   private readonly unlisten: () => void;
-  private joiner: LinkJoiner | null = null;
+  protected joiner: LinkJoiner | null = null;
   private hs1: Uint8Array | null = null;
-  private readonly creating = new Map<string, Pending>();
-  private readonly awaitingHs3 = new Map<
+  protected readonly creating = new Map<string, Pending>();
+  protected readonly awaitingHs3 = new Map<
     string,
     { state: LinkCreator; name: string; rtc: Pending; hs1: Uint8Array; hs2: Uint8Array }
   >();
-  private readonly answered = new Set<string>();
+  protected readonly answered = new Set<string>();
   /**
    * The answers (HS2) we took, whoever sent them: the sender's tag is not part of the handshake,
    * so anyone holding the link can seal a member's answer again under another one. Answering one
@@ -75,11 +76,11 @@ export class Conversation extends Chat {
   private readonly taken = new Set<string>();
   private readonly finalReplies = new Map<string, { hs2: Uint8Array; hs3: Uint8Array }>();
   /** HS2s we are answering (each opens a connection). */
-  private joining = 0;
+  protected joining = 0;
 
-  private constructor(
+  protected constructor(
     readonly fragment: string,
-    private readonly secrets: LinkSecrets,
+    protected readonly secrets: LinkSecrets,
     readonly role: "creator" | "joiner",
     rendezvous: Rendezvous,
     myName: () => string,
@@ -148,28 +149,40 @@ export class Conversation extends Chat {
     return app.href;
   }
 
-  private startJoin(): void {
+  protected startJoin(): void {
     const res = this.secrets.joinerStart(this.hello()) as { state: LinkJoiner; hs1: Uint8Array };
     this.joiner = res.state;
     this.hs1 = res.hs1;
     let sends = 0;
     const send = () => {
       if (this.finished) return;
-      const waiting = this.status.value === "waiting" || this.status.value === "connecting";
-      if (this.group ? sends >= GROUP_RESENDS && !waiting : !waiting) return;
-      if (Date.now() >= this.expiresMs && waiting) {
+      if (!this.stillAsking(sends)) return;
+      if (Date.now() >= this.expiresMs && this.isWaiting()) {
         this.status.value = "expired";
         this.finish();
         return;
       }
       sends++;
-      if (this.hs1) this.rendezvous.send(this.channel, Kind.HS1, this.hs1);
+      if (this.hs1) this.sendHs1(this.hs1);
     };
     send();
     this.timers.push(setInterval(send, RESEND_MS));
   }
 
-  private onEnvelope(env: OpenedEnvelope): void {
+  private isWaiting(): boolean {
+    return this.status.value === "waiting" || this.status.value === "connecting";
+  }
+
+  /** Whether HS1 goes out again, after `sends` times. */
+  protected stillAsking(sends: number): boolean {
+    return this.isWaiting() || (this.group && sends < GROUP_RESENDS);
+  }
+
+  protected sendHs1(hs1: Uint8Array): void {
+    this.rendezvous.send(this.channel, Kind.HS1, hs1);
+  }
+
+  protected onEnvelope(env: OpenedEnvelope): void {
     if (this.finished) return;
     const from = toHex(env.from);
     switch (env.kind) {
@@ -191,12 +204,12 @@ export class Conversation extends Chat {
     }
   }
 
-  private isMember(): boolean {
+  protected isMember(): boolean {
     return this.role === "creator" || this.peers.value.length > 0;
   }
 
   /** Someone opened the link: answer if we may. */
-  private async onHs1(env: OpenedEnvelope, from: string): Promise<void> {
+  protected async onHs1(env: OpenedEnvelope, from: string): Promise<void> {
     if (!this.isMember() || this.hasPeer(env.from)) return;
     // Relays are ephemeral: the first reply may have been lost. Reuse the exact
     // authenticated handshake response, inside a fresh encrypted envelope.
@@ -275,7 +288,7 @@ export class Conversation extends Chat {
     this.rendezvous.send(this.channel, Kind.HS2, hs2.hs2, { to: env.from });
   }
 
-  private async onHs3(env: OpenedEnvelope, from: string): Promise<void> {
+  protected async onHs3(env: OpenedEnvelope, from: string): Promise<void> {
     const waiting = this.awaitingHs3.get(from);
     if (!waiting) return;
     this.awaitingHs3.delete(from);
@@ -299,7 +312,7 @@ export class Conversation extends Chat {
   }
 
   /** A member answered our HS1. */
-  private async onHs2(env: OpenedEnvelope, from: string): Promise<void> {
+  protected async onHs2(env: OpenedEnvelope, from: string): Promise<void> {
     if (!this.joiner) return;
     const final = this.finalReplies.get(from);
     if (final) {

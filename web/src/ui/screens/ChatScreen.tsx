@@ -4,6 +4,7 @@ import type { Chat, ChatItem } from "../../app/chat";
 import { ContactChat } from "../../app/contacts";
 import { Conversation } from "../../app/conversation";
 import type { PeerConn } from "../../app/peer";
+import { RoomConversation } from "../../app/room";
 import { contactsManager, go, manualOpen, view } from "../../app/state";
 import { vaultState } from "../../app/store";
 import { entriesFromDrop } from "../../drop/entries";
@@ -11,6 +12,7 @@ import { toHex } from "../../lib/bytes";
 import { FileCard } from "../components/FileCard";
 import { Icon } from "../components/Icons";
 import { ManualPanel } from "../components/ManualPanel";
+import { Knocks, RoomWaiting, ShareRoom } from "../components/Room";
 import { ShareLink } from "../components/ShareLink";
 import { Verify } from "../components/Verify";
 import { TTL_SECONDS, t, ttlLabel } from "../i18n";
@@ -214,10 +216,13 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
   const peers = chat.peers.value.filter((p) => p.state.value !== "closed");
   const items = chat.items.value;
   const conv = chat instanceof Conversation ? chat : null;
+  const room = chat instanceof RoomConversation ? chat : null;
   const contact = chat instanceof ContactChat ? chat.contact : null;
 
   const last = items.at(-1);
+  // Someone at the door counts too: they wait for an answer.
   const unread = chat.unread.value;
+  const waiting = unread + (room?.knocks.value.length ?? 0);
 
   useEffect(() => {
     // Someone reading further up is not pulled down, except by a message of their own.
@@ -236,11 +241,11 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
 
   // Messages waiting in a background tab show in its title (their number only).
   useEffect(() => {
-    document.title = unread > 0 && document.hidden ? `(${unread}) hush` : "hush";
+    document.title = waiting > 0 && document.hidden ? `(${waiting}) hush` : "hush";
     return () => {
       document.title = "hush";
     };
-  }, [unread]);
+  }, [waiting]);
 
   useEffect(() => {
     if (!menu) return;
@@ -304,7 +309,7 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
           });
       }}
     >
-      <header class="chat-head">
+      <header class={room ? "chat-head in-room" : "chat-head"}>
         <button
           type="button"
           class="btn btn-ghost btn-icon"
@@ -316,8 +321,9 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
           <Icon name={contact ? "arrowLeft" : "x"} />
         </button>
         <div class="chat-title">
-          <h1>{open || chat.group ? title : "hush"}</h1>
+          <h1>{room ? room.id : open || chat.group ? title : "hush"}</h1>
           <div class="chat-sub">
+            {room && open && <span class="faint">{title}</span>}
             {open && !chat.group && peers[0] && <PeerBadge peer={peers[0]} />}
             <span class="faint e2e-note">{t("e2ePq")}</span>
           </div>
@@ -337,7 +343,7 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
               ))}
             </select>
           </label>
-          {(conv?.group || peers.length > 0) && (
+          {(room ? room.isMember() : conv?.group || peers.length > 0) && (
             <button
               type="button"
               class="btn btn-ghost btn-icon"
@@ -427,8 +433,10 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
           if (b) atEnd.current = b.scrollHeight - b.scrollTop - b.clientHeight < 80;
         }}
       >
-        {!open && <Waiting chat={chat} />}
-        {conv?.group && inviting && open && (
+        {room && <Knocks room={room} />}
+        {!open && (room ? <RoomWaiting room={room} /> : <Waiting chat={chat} />)}
+        {room && inviting && open && <ShareRoom room={room} />}
+        {conv?.group && !room && inviting && open && (
           <ShareLink
             url={conv.url(location.href)}
             expiresMs={conv.expiresMs}
@@ -436,7 +444,7 @@ export function ChatScreen(props: { chat: Chat }): JSX.Element {
             passphrase={conv.fragment.endsWith(".p")}
           />
         )}
-        {open && manualOpen.value && peers.some((p) => p.state.value === "connecting") && (
+        {open && !room && manualOpen.value && peers.some((p) => p.state.value === "connecting") && (
           // The other side may still need our last code (HS3) before its link can open.
           <ManualPanel />
         )}

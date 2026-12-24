@@ -1,8 +1,8 @@
-import type { ComponentType, JSX } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import type { JSX } from "preact";
 import { bootError, ready, view } from "../app/state";
 import { Logo } from "./components/Icons";
 import { t } from "./i18n";
+import { lazy } from "./lazy";
 import { applyUpdate, updateReady } from "./pwa";
 import { Ended } from "./screens/Ended";
 import { Home } from "./screens/Home";
@@ -10,26 +10,11 @@ import { Join } from "./screens/Join";
 import { NewConversation } from "./screens/NewConversation";
 import { Passphrase } from "./screens/Passphrase";
 
-/** Screens off the main path (contacts, identity, settings) load on first use. */
-function lazy(load: () => Promise<ComponentType>): () => JSX.Element {
-  let loaded: ComponentType | null = null;
-  return function Lazy(): JSX.Element {
-    const [C, setC] = useState<ComponentType | null>(() => loaded);
-    useEffect(() => {
-      if (!C)
-        void load().then((c) => {
-          loaded = c;
-          setC(() => c);
-        });
-    }, [C]);
-    return C ? <C /> : <main class="page center" aria-busy="true" />;
-  };
-}
-
 const ChatScreen = lazy(() => import("./screens/ChatScreen").then((m) => m.CurrentChatScreen));
 const ContactsScreen = lazy(() => import("./screens/ContactsScreen").then((m) => m.ContactsScreen));
 const IdentityScreen = lazy(() => import("./screens/IdentityScreen").then((m) => m.IdentityScreen));
 const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => m.SettingsScreen));
+const RoomScreen = lazy(() => import("./screens/RoomScreen").then((m) => m.RoomScreen));
 const DropScreen = lazy(() => import("./screens/DropScreen").then((m) => m.DropScreen));
 const DropReceiveScreen = lazy(() =>
   import("./screens/DropReceiveScreen").then((m) => m.DropReceiveScreen),
@@ -52,6 +37,8 @@ function Screen(): JSX.Element {
           {...(v.drop ? { drop: true } : {})}
         />
       );
+    case "room":
+      return <RoomScreen />;
     case "drop":
       return <DropScreen />;
     case "dropReceive":

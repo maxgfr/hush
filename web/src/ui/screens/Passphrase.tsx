@@ -1,6 +1,7 @@
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
 import { go, joinLink, openDrop } from "../../app/state";
+import { linkInfo } from "../../core/wasm";
 import { Icon } from "../components/Icons";
 import { type Key, t } from "../i18n";
 
@@ -11,6 +12,7 @@ export function Passphrase(props: {
 }): JSX.Element {
   const [pass, setPass] = useState("");
   const [busy, setBusy] = useState(false);
+  const { room } = linkInfo(props.fragment);
   const submit = (e: Event) => {
     e.preventDefault();
     if (!pass) return;
@@ -37,9 +39,9 @@ export function Passphrase(props: {
       <form class="card stack" onSubmit={submit}>
         <div class="icon-title">
           <Icon name="lock" size={28} />
-          <h2>{t("protectedLink")}</h2>
+          <h2>{room ? t("protectedRoom", { id: room }) : t("protectedLink")}</h2>
         </div>
-        <p class="hint">{t("protectedLinkHint")}</p>
+        <p class="hint">{t(room ? "protectedRoomHint" : "protectedLinkHint")}</p>
         <label class="field">
           <span>{t("passphrase").replace(/ \(.*\)$/, "")}</span>
           <input

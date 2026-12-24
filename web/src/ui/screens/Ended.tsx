@@ -6,15 +6,17 @@ import { Icon } from "../components/Icons";
 import { t } from "../i18n";
 
 export function Ended(props: { status: ChatStatus }): JSX.Element {
-  const warn = props.status === "taken";
+  const warn = props.status === "taken" || props.status === "refused";
   const title =
     props.status === "left"
       ? t("left")
       : props.status === "taken"
         ? t("taken")
-        : props.status === "expired"
-          ? t("expired")
-          : t("ended");
+        : props.status === "refused"
+          ? t("refused")
+          : props.status === "expired"
+            ? t("expired")
+            : t("ended");
   const kept = vaultState.value === "unlocked";
   return (
     <main class="page narrow center ended">
@@ -22,7 +24,9 @@ export function Ended(props: { status: ChatStatus }): JSX.Element {
         <Icon name={warn ? "alert" : "check"} size={32} />
       </div>
       <h1>{title}</h1>
-      {warn && <p class="callout warn">{t("takenHint")}</p>}
+      {warn && (
+        <p class="callout warn">{t(props.status === "refused" ? "refusedHint" : "takenHint")}</p>
+      )}
       <p class="lead">{kept ? t("wipedKept") : t("wiped")}</p>
       <button
         type="button"
