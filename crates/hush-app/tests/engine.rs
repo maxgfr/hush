@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Air, Events, config, relay, relay_with_loss, relay_with_tap};
+use common::{Air, Events, Person, config, joined, message, person, relay, relay_with_loss, relay_with_tap};
 use hush_app::contacts::Cmd as ContactCmd;
 use hush_app::signal::LinkId;
 use hush_app::{
@@ -13,42 +13,6 @@ use hush_app::{
     PathKind,
 };
 use tokio::sync::mpsc;
-
-struct Person {
-    app: App,
-    ev: Events,
-    _dir: tempfile::TempDir,
-}
-
-fn person(name: &str, device: Option<Arc<common::Device>>, vault: bool, relays: Vec<String>) -> Person {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    let data = vault.then(|| dir.path().join("data"));
-    let mut cfg = config(name, out, data, relays);
-    cfg.local = device.is_some();
-    // Like the phone apps, the ones with nearby links.
-    cfg.discard_files = device.is_some();
-    let (tx, rx) = mpsc::unbounded_channel();
-    let host = device.clone().map(|d| d as Arc<dyn LocalHost>);
-    let app = App::start(cfg, tx, host);
-    if let Some(d) = device {
-        d.attach(app.clone());
-    }
-    Person {
-        app,
-        ev: Events::new(rx),
-        _dir: dir,
-    }
-}
-
-async fn joined(p: &mut Person, chat: ChatId) -> (String, Vec<u8>) {
-    p.ev.wait("a peer", |e| match e {
-        Event::PeerJoined { chat: c, peer, sas, .. } if *c == chat => Some((peer.clone(), sas.clone())),
-        _ => None,
-    })
-    .await
-}
 
 async fn path(p: &mut Person, chat: ChatId) -> PathKind {
     p.ev.wait("a path", |e| match e {
@@ -69,20 +33,6 @@ async fn verified(p: &mut Person, chat: ChatId) {
         _ => None,
     })
     .await;
-}
-
-async fn message(p: &mut Person, chat: ChatId, text: &str) -> String {
-    p.ev.wait(text, |e| match e {
-        Event::Message {
-            chat: c,
-            peer: Some(_),
-            text: t,
-            author,
-            ..
-        } if *c == chat && t == text => Some(author.clone()),
-        _ => None,
-    })
-    .await
 }
 
 /// Link, emojis, verification, messages both ways, a file, and the end. Returns where Bob saved
@@ -167,7 +117,7 @@ async fn link_conversation(
     assert!(!deleted, "a peer deleted someone else's message");
 
     // A file, bigger than a chunk.
-    let src = alice._dir.path().join("photo.bin");
+    let src = alice.dir.path().join("photo.bin");
     let data: Vec<u8> = (0..300_000u32).map(|i| (i * 31 % 251) as u8).collect();
     std::fs::write(&src, &data).unwrap();
     alice.app.send(Cmd::SendFile { chat: ca, path: src });
@@ -624,7 +574,7 @@ async fn a_replayed_envelope_draws_no_session() {
     let mut alice = Person {
         app,
         ev: Events::new(rx),
-        _dir: dir,
+        dir,
     };
     let mut bob = person("Bob", None, false, vec![r]);
     alice.app.local(LocalIn::Opened {
@@ -732,7 +682,7 @@ async fn an_answer_sealed_again_never_restarts_the_session() {
         Person {
             app,
             ev: Events::new(rx),
-            _dir: dir,
+            dir,
         }
     };
     let mut alice = start("Alice", &wa);

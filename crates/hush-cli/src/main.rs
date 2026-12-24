@@ -4,8 +4,12 @@
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
 use hush_app::rtc::IceServer;
-use hush_app::{App, ChatId, Cmd, Config, EndReason, Event, Notice, PathKind, signal, util};
+use hush_app::{
+    App, ChatId, ChatKind, Cmd, Config, EndReason, Event, Notice, PathKind, RoomError, RoomOpening, signal, util,
+};
+use hush_core::room::{MIN_PASSPHRASE, Room, check_passphrase};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use tokio::io::AsyncBufReadExt;
@@ -45,6 +49,7 @@ enum Command {
     },
     /// Chat: lines you type are sent, messages are printed. Without a link, creates one.
     Chat {
+        /// A link, or the id of a room.
         link: Option<String>,
         /// Create a group link instead of a one-to-one link.
         #[arg(long)]
@@ -52,6 +57,25 @@ enum Command {
         /// Minutes before a created link expires.
         #[arg(long, default_value_t = 60)]
         expires: u64,
+        /// Directory where received files are saved.
+        #[arg(short, long, default_value = ".")]
+        out: PathBuf,
+        #[command(flatten)]
+        pass: LinkPass,
+        #[command(flatten)]
+        net: NetArgs,
+    },
+    /// Open a room under an id you choose, easy to say aloud, and chat in it. It is open as long
+    /// as someone is in it; others enter with `hush chat ID`.
+    Room {
+        /// 4 to 32 letters, digits and single hyphens.
+        id: String,
+        /// Whoever knows a passphrase enters. It is asked for, or read from HUSH_PASSPHRASE.
+        #[arg(long, conflicts_with = "approve")]
+        passphrase: bool,
+        /// Someone in the room lets each person in (the default).
+        #[arg(long)]
+        approve: bool,
         /// Directory where received files are saved.
         #[arg(short, long, default_value = ".")]
         out: PathBuf,
@@ -93,6 +117,8 @@ enum Command {
         #[arg(long)]
         wait: bool,
         #[command(flatten)]
+        pass: LinkPass,
+        #[command(flatten)]
         net: NetArgs,
     },
     /// Receive files: from a drop link, a drop sealed to you, or a conversation link.
@@ -103,6 +129,8 @@ enum Command {
         /// Your identity (a backup made by the app), for a drop sealed to you.
         #[arg(long, env = "HUSH_IDENTITY")]
         identity: Option<PathBuf>,
+        #[command(flatten)]
+        pass: LinkPass,
         #[command(flatten)]
         net: NetArgs,
     },
@@ -152,13 +180,23 @@ enum BackupCmd {
 }
 
 #[derive(Args, Clone)]
+struct LinkPass {
+    /// Link passphrase: required to open a protected link, makes a created link protected.
+    #[arg(long, env = "HUSH_PASSPHRASE")]
+    passphrase: Option<String>,
+}
+
+impl LinkPass {
+    fn given(self) -> Option<String> {
+        self.passphrase.filter(|p| !p.is_empty())
+    }
+}
+
+#[derive(Args, Clone)]
 struct NetArgs {
     /// Your display name.
     #[arg(long, default_value = "")]
     name: String,
-    /// Link passphrase: required to open a protected link, makes a created link protected.
-    #[arg(long, env = "HUSH_PASSPHRASE")]
-    passphrase: Option<String>,
     /// Disappearing-message timer for what you send, in seconds.
     #[arg(long, default_value_t = 0)]
     ttl: u64,
@@ -202,12 +240,26 @@ struct NetArgs {
     base: String,
 }
 
-/// What to open: a link to join, or a new one.
+/// What to open, and its passphrase.
 struct Target {
-    join: Option<String>,
-    group: bool,
-    ttl_min: u64,
+    what: What,
     passphrase: Option<String>,
+}
+
+enum What {
+    Join(String),
+    New { group: bool, ttl_min: u64 },
+    Room { id: String, ttl: u64 },
+}
+
+impl Target {
+    /// The link to join, or a new one.
+    fn link(join: Option<String>, group: bool, ttl_min: u64, pass: LinkPass) -> Self {
+        Self {
+            what: join.map_or(What::New { group, ttl_min }, What::Join),
+            passphrase: pass.given(),
+        }
+    }
 }
 
 impl NetArgs {
@@ -267,15 +319,6 @@ impl NetArgs {
             } else {
                 self.servers.iter().map(|s| s.trim().to_ascii_lowercase()).collect()
             },
-        }
-    }
-
-    fn target(&self, join: Option<String>, group: bool, ttl_min: u64) -> Target {
-        Target {
-            join,
-            group,
-            ttl_min,
-            passphrase: self.passphrase.clone().filter(|p| !p.is_empty()),
         }
     }
 }
@@ -364,6 +407,55 @@ fn notice(n: &Notice) -> String {
         Notice::FilesNeedDirect => "files need a direct connection".into(),
         Notice::CannotSend { reason } => format!("cannot send: {reason}"),
         Notice::NotACode => "not a hush code (or not for this link)".into(),
+        Notice::LetIn { name, by } => format!("{} let {} in", decider(by.as_deref()), someone(name)),
+        Notice::TurnedAway { name, by } => {
+            format!("{} did not let {} in", decider(by.as_deref()), someone(name))
+        }
+    }
+}
+
+fn someone(name: &str) -> &str {
+    if name.is_empty() { "someone" } else { name }
+}
+
+/// Who decided about a request to enter a room.
+fn decider(by: Option<&str>) -> &str {
+    by.map_or("you", someone)
+}
+
+/// The requests to enter a room that wait for an answer. A number is never used twice: typed as
+/// its request goes, it must not let in whoever came next.
+#[derive(Default)]
+struct Requests {
+    last: usize,
+    /// Number to digest.
+    waiting: BTreeMap<usize, String>,
+}
+
+impl Requests {
+    fn add(&mut self, digest: String) -> usize {
+        self.last += 1;
+        self.waiting.insert(self.last, digest);
+        self.last
+    }
+
+    fn gone(&mut self, digest: &str) -> Option<usize> {
+        let n = self.waiting.iter().find(|(_, d)| *d == digest).map(|(n, _)| *n)?;
+        self.waiting.remove(&n);
+        Some(n)
+    }
+
+    /// `/accept N` or `/refuse N`: whether to accept, and whom. `None` for any other line.
+    fn answer(&mut self, line: &str) -> Option<(bool, Option<String>)> {
+        let mut words = line.split_whitespace();
+        let accept = match words.next()? {
+            "/accept" => true,
+            "/refuse" => false,
+            _ => return None,
+        };
+        let n = words.next().and_then(|n| n.parse().ok());
+        let one = words.next().is_none();
+        Some((accept, n.filter(|_| one).and_then(|n| self.waiting.remove(&n))))
     }
 }
 
@@ -379,6 +471,10 @@ async fn drive(
     let mut pending_files = files.len();
     let mut offered = false;
     let mut waiting_said = false;
+    // In a room: how it is entered, whether we opened it, whether anyone was there with us.
+    let mut room: Option<(bool, bool)> = None;
+    let mut met = false;
+    let mut requests = Requests::default();
     let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     let interactive = mode == Mode::Chat || offline;
@@ -388,6 +484,19 @@ async fn drive(
             ev = events.recv() => {
                 let Some(ev) = ev else { return Ok(EndReason::Ended) };
                 match ev {
+                    Event::ChatOpened { kind: ChatKind::Room { id, passphrase, creator }, url, .. } => {
+                        room = Some((passphrase, creator));
+                        if creator && let Some(url) = url {
+                            eprintln!("\nThe room “{id}” is open while someone is in it. Say its id, or send this link:\n");
+                            println!("{url}");
+                            print_qr(&url);
+                            eprintln!("{}", if passphrase {
+                                "Whoever knows the passphrase enters: give it another way than the link."
+                            } else {
+                                "Someone in the room lets each person in: /accept N or /refuse N when they ask."
+                            });
+                        }
+                    }
                     Event::ChatOpened { url: Some(url), .. } => {
                         eprintln!("\nSend this link (it expires, and a one-to-one link works only once):\n");
                         println!("{url}");
@@ -395,7 +504,28 @@ async fn drive(
                     }
                     Event::ChatStatus { status: hush_app::ChatStatus::Waiting, .. } if !waiting_said => {
                         waiting_said = true;
-                        eprintln!("waiting for the other side… (Ctrl-C to cancel)");
+                        eprintln!("{} (Ctrl-C to cancel)", match room {
+                            Some((_, true)) => "waiting for people…",
+                            Some((false, false)) => "waiting for someone in the room to let you in…",
+                            Some((true, false)) => "waiting for someone in the room… if this lasts, check the passphrase",
+                            None => "waiting for the other side…",
+                        });
+                    }
+                    Event::ChatStatus { status: hush_app::ChatStatus::Waiting, .. } if room.is_some() && met => {
+                        eprintln!("  you are alone in the room: it stays open while you are here");
+                    }
+                    Event::Knock { digest, name, same_name, .. } => {
+                        let n = requests.add(digest);
+                        let says = if name.is_empty() {
+                            "without giving a name".into()
+                        } else {
+                            format!("and says their name is “{name}”")
+                        };
+                        let taken = if same_name { " (someone here already has that name)" } else { "" };
+                        eprintln!("\n? request {n}: someone asks to enter, {says}{taken} — /accept {n} or /refuse {n}");
+                    }
+                    Event::KnockGone { digest, .. } => {
+                        if let Some(n) = requests.gone(&digest) { eprintln!("  request {n} no longer waits"); }
                     }
                     Event::Code { code, .. } => {
                         eprintln!("\nShow this code to the other side (or paste theirs with /code <code>):\n");
@@ -403,6 +533,7 @@ async fn drive(
                         print_qr(&code);
                     }
                     Event::PeerJoined { peer, name, sas, .. } => {
+                        met = true;
                         names.insert(peer.clone(), name.clone());
                         eprintln!("\n✓ encrypted session with {} (ML-KEM-1024 + P-384)", who(&name, &short(&peer)));
                         if !sas.is_empty() {
@@ -478,10 +609,19 @@ async fn drive(
                 } else if l == "/no" {
                     eprintln!("  the emojis did not match: connection closed");
                     Cmd::Verify { chat, peer: None, ok: false }
+                } else if let Some((accept, digest)) = requests.answer(l) {
+                    match digest {
+                        Some(digest) if accept => Cmd::Admit { chat, digest },
+                        Some(digest) => Cmd::Refuse { chat, digest },
+                        None => {
+                            eprintln!("  no such request: give the number of one that waits, as in /accept 1");
+                            continue;
+                        }
+                    }
                 } else if l == "/quit" || l == "/end" {
                     Cmd::End { chat }
                 } else if l == "/help" {
-                    eprintln!("/file PATH  send a file · /get ID  download an offered file · /ok /no  emojis match or not · /code CODE  paste a code · /quit  end and erase");
+                    eprintln!("/file PATH  send a file · /get ID  download an offered file · /ok /no  emojis match or not · /code CODE  paste a code · /accept N /refuse N  answer a request to enter the room · /quit  end and erase");
                     continue;
                 } else {
                     Cmd::Send { chat, text: line }
@@ -579,6 +719,71 @@ fn backup(action: BackupCmd) -> Result<()> {
     }
 }
 
+fn new_room_passphrase() -> Result<String> {
+    let pass = match std::env::var("HUSH_PASSPHRASE") {
+        Ok(p) if !p.is_empty() => p,
+        _ => read_secret(&format!("room passphrase (at least {MIN_PASSPHRASE} characters)"))?,
+    };
+    check_passphrase(&pass).map_err(|_| RoomError::ShortPassphrase)?;
+    Ok(pass)
+}
+
+async fn open_room(app: &App, id: String, passphrase: Option<String>, ttl: u64) -> Result<ChatId> {
+    eprintln!("checking that “{id}” is free…");
+    let opening = app
+        .ask(|reply| Cmd::OpenRoom {
+            id: id.clone(),
+            passphrase,
+            ttl,
+            reply,
+        })
+        .await?;
+    match opening {
+        RoomOpening::Opened { chat, .. } => Ok(chat),
+        RoomOpening::AlreadyOpen { passphrase } => {
+            let how = if passphrase {
+                "with its passphrase"
+            } else {
+                "and someone in it lets you in"
+            };
+            bail!("“{id}” is already open: join it with `hush chat {id}`, {how}, or choose another id")
+        }
+    }
+}
+
+async fn join_room(app: &App, input: String, room: &Room, mut passphrase: Option<String>) -> Result<ChatId> {
+    let id = room.id();
+    let ask = |input: String, passphrase: Option<String>| {
+        app.ask(|reply| Cmd::JoinRoom {
+            input,
+            passphrase,
+            reply,
+        })
+    };
+    if room.passphrase() && passphrase.is_none() {
+        passphrase = Some(read_secret("this room needs a passphrase")?);
+    }
+    eprintln!("looking for “{id}”…");
+    let with_passphrase = passphrase.is_some();
+    let mut joined = ask(input, passphrase).await;
+    let failed = |j: &Result<ChatId>, with: RoomError| j.as_ref().err().and_then(|e| e.downcast_ref()) == Some(&with);
+    if failed(&joined, RoomError::PassphraseNeeded) && !with_passphrase {
+        // The id did not say so, a member did: its link does, and nobody is asked again.
+        let link = Room::new(id, true).map_err(|_| RoomError::BadId)?.fragment();
+        joined = ask(link, Some(read_secret("this room needs a passphrase")?)).await;
+    }
+    if failed(&joined, RoomError::NobodyThere) {
+        if with_passphrase {
+            eprintln!("nobody is in a room “{id}” entered with a passphrase.");
+        } else {
+            eprintln!("nobody is in “{id}”.");
+        }
+        eprintln!("a room is open only while someone is in it: check the id, or open it with `hush room {id}`.");
+        std::process::exit(6);
+    }
+    joined
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -610,14 +815,34 @@ async fn main() -> Result<()> {
             group,
             expires,
             out,
+            pass,
             net,
         } => (
             Mode::Chat,
             net.config(out),
-            net.target(link, group, expires),
+            Target::link(link, group, expires, pass),
             net.offline,
             vec![],
         ),
+        Command::Room {
+            id,
+            passphrase,
+            approve: _,
+            out,
+            net,
+        } => {
+            let id = Room::new(&id, false).map_err(|_| RoomError::BadId)?.id().to_string();
+            let passphrase = if passphrase { Some(new_room_passphrase()?) } else { None };
+            let ttl = net.ttl;
+            let what = What::Room { id, ttl };
+            (
+                Mode::Chat,
+                net.config(out),
+                Target { what, passphrase },
+                net.offline,
+                vec![],
+            )
+        }
         Command::Drop {
             action:
                 DropCmd::Rm {
@@ -637,6 +862,7 @@ async fn main() -> Result<()> {
             to_self,
             identity,
             wait,
+            pass,
             net,
         } if !net.offline => {
             let cfg = net.config(PathBuf::from("."));
@@ -649,7 +875,7 @@ async fn main() -> Result<()> {
                 to_self,
                 identity,
                 wait,
-                passphrase: net.passphrase.clone(),
+                passphrase: pass.passphrase,
             };
             sealed::send(cfg, opts).await?;
             std::process::exit(0);
@@ -658,12 +884,13 @@ async fn main() -> Result<()> {
             files,
             link,
             expires,
+            pass,
             net,
             ..
         } => (
             Mode::Send,
             net.config(PathBuf::from(".")),
-            net.target(link, false, expires.min(7 * 24 * 60)),
+            Target::link(link, false, expires.min(7 * 24 * 60), pass),
             net.offline,
             hush_app::drops::collect(&files)?,
         ),
@@ -671,6 +898,7 @@ async fn main() -> Result<()> {
             link,
             out,
             identity,
+            pass,
             net,
         } => {
             std::fs::create_dir_all(&out)?;
@@ -682,7 +910,7 @@ async fn main() -> Result<()> {
                 && parsed.mode == hush_core::link::Mode::Drop
                 && !net.offline
             {
-                let pass = match (parsed.passphrase, net.passphrase.clone().filter(|p| !p.is_empty())) {
+                let pass = match (parsed.passphrase, pass.given()) {
                     (true, None) => Some(read_secret("this link needs a passphrase")?),
                     (true, p) => p,
                     (false, _) => None,
@@ -693,14 +921,23 @@ async fn main() -> Result<()> {
             (
                 Mode::Receive,
                 net.config(out),
-                net.target(Some(link), false, 60),
+                Target::link(Some(link), false, 60, pass),
                 net.offline,
                 vec![],
             )
         }
     };
     let mut target = target;
-    if let Some(link) = &target.join {
+    // Only a chat enters a room; elsewhere its link is not one.
+    let room = match &target.what {
+        What::Room { id, .. } => Room::new(id, target.passphrase.is_some()).ok(),
+        What::Join(input) if mode == Mode::Chat => Room::parse(input).or_else(|_| Room::new(input, false)).ok(),
+        _ => None,
+    };
+    if room.is_some() && offline {
+        bail!("a room is found through the relays: --offline is for links");
+    }
+    if let (What::Join(link), None) = (&target.what, &room) {
         let parsed = hush_core::link::Link::parse(link).map_err(util::link_error)?;
         if parsed.passphrase && target.passphrase.is_none() {
             target.passphrase = Some(read_secret("this link needs a passphrase")?);
@@ -709,9 +946,11 @@ async fn main() -> Result<()> {
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
     let app = App::start(cfg, ev_tx, None);
     app.send(Cmd::SetManual(offline));
-    let chat = match target.join {
-        Some(input) => {
-            let passphrase = target.passphrase;
+    let passphrase = target.passphrase;
+    let chat = match (target.what, room) {
+        (What::Room { id, ttl }, _) => open_room(&app, id, passphrase, ttl).await?,
+        (What::Join(input), Some(room)) => join_room(&app, input, &room, passphrase).await?,
+        (What::Join(input), None) => {
             app.ask(|reply| Cmd::JoinLink {
                 input,
                 passphrase,
@@ -719,8 +958,7 @@ async fn main() -> Result<()> {
             })
             .await?
         }
-        None => {
-            let (group, ttl_min, passphrase) = (target.group, target.ttl_min, target.passphrase);
+        (What::New { group, ttl_min }, _) => {
             app.ask(|reply| Cmd::CreateLink {
                 group,
                 ttl_min,
@@ -746,6 +984,10 @@ async fn main() -> Result<()> {
         EndReason::Expired => {
             eprintln!("this link has expired");
             std::process::exit(4);
+        }
+        EndReason::Refused => {
+            eprintln!("you were not let into the room");
+            std::process::exit(5);
         }
     }
     // Exit now: a pending read on stdin would otherwise keep the runtime alive.
@@ -784,5 +1026,37 @@ mod tests {
         assert!(parse(&["--to", "Bob"]).is_ok());
         assert!(parse(&["--to", "Bob", "--p2p-only"]).is_err());
         assert!(parse(&["--self", "--p2p-only"]).is_err());
+    }
+
+    #[test]
+    fn a_request_keeps_its_number_and_no_other_gets_it() {
+        let mut r = Requests::default();
+        assert_eq!((r.add("a".into()), r.add("b".into()), r.add("c".into())), (1, 2, 3));
+        assert_eq!(r.gone("b"), Some(2));
+        assert_eq!(r.gone("b"), None);
+        assert_eq!(r.add("d".into()), 4);
+        assert_eq!(r.answer("/accept 2"), Some((true, None)), "gone");
+        assert_eq!(r.answer("/accept  3"), Some((true, Some("c".into()))));
+        assert_eq!(r.answer("/accept 3"), Some((true, None)), "answered");
+        assert_eq!(r.answer("/refuse 1"), Some((false, Some("a".into()))));
+        // Never taken for a message, nor guessed at.
+        for typo in ["/accept", "/accept d", "/accept 4 1", "/refuse -4"] {
+            assert!(matches!(r.answer(typo), Some((_, None))), "{typo}");
+        }
+        assert_eq!(r.answer("/accepted 4"), None);
+        assert_eq!(r.answer("accept 4"), None);
+        assert_eq!(r.waiting.len(), 1);
+    }
+
+    /// The passphrase of a new room is never an argument: other users of the machine see those.
+    #[test]
+    fn a_room_takes_no_passphrase_on_the_command_line() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["hush", "room"], args].concat());
+        assert!(parse(&["max-team"]).is_ok());
+        assert!(parse(&["max-team", "--approve"]).is_ok());
+        assert!(parse(&["max-team", "--passphrase"]).is_ok());
+        assert!(parse(&["max-team", "--passphrase", "correct horse battery"]).is_err());
+        assert!(parse(&["max-team", "--passphrase=correct horse battery"]).is_err());
+        assert!(parse(&["max-team", "--passphrase", "--approve"]).is_err());
     }
 }

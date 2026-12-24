@@ -5,11 +5,12 @@
 //! peer --relay ws://… --data DIR --name Robot
 //! vault <passphrase> · identity · reachable · join <link> · verify <chat> · save <chat> <peer>
 //! send <chat> <text> · add <identifier> · accept <identifier> · end <chat>
+//! room <id> [passphrase] · enter <id or link> [passphrase] · admit <chat> <digest> · refuse <chat> <digest>
 //! ```
 
 use hush_app::contacts::Cmd as ContactCmd;
 use hush_app::signal::SignalConfig;
-use hush_app::{App, Cmd, Config, Event};
+use hush_app::{App, Cmd, Config, Event, RoomOpening};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
@@ -56,6 +57,7 @@ async fn main() {
             w.next().unwrap_or("").to_string(),
         );
         let chat = || a.parse().unwrap_or(0);
+        let passphrase = || Some(b.clone()).filter(|p| !p.is_empty());
         match cmd {
             "vault" => {
                 let r = app
@@ -87,6 +89,38 @@ async fn main() {
                 Ok(c) => println!("joined {c}"),
                 Err(e) => println!("join failed {e}"),
             },
+            "room" => match app
+                .ask(|reply| Cmd::OpenRoom {
+                    id: a.clone(),
+                    passphrase: passphrase(),
+                    ttl: 0,
+                    reply,
+                })
+                .await
+            {
+                Ok(RoomOpening::Opened { chat, url }) => println!("room {chat} {url}"),
+                Ok(RoomOpening::AlreadyOpen { passphrase }) => println!("room already open, passphrase: {passphrase}"),
+                Err(e) => println!("room failed {e}"),
+            },
+            "enter" => match app
+                .ask(|reply| Cmd::JoinRoom {
+                    input: a.clone(),
+                    passphrase: passphrase(),
+                    reply,
+                })
+                .await
+            {
+                Ok(c) => println!("joined {c}"),
+                Err(e) => println!("join failed {e}"),
+            },
+            "admit" => app.send(Cmd::Admit {
+                chat: chat(),
+                digest: b.clone(),
+            }),
+            "refuse" => app.send(Cmd::Refuse {
+                chat: chat(),
+                digest: b.clone(),
+            }),
             "verify" => app.send(Cmd::Verify {
                 chat: chat(),
                 peer: None,
@@ -117,6 +151,7 @@ fn describe(ev: &Event) -> String {
         } => format!("verified {chat} {by_me} {by_peer}"),
         Event::Message { chat, author, text, .. } => format!("message {chat} {author}: {text}"),
         Event::CardOffer { chat, peer, name, .. } => format!("card-offer {chat} {peer} {name}"),
+        Event::Knock { chat, digest, name, .. } => format!("knock {chat} {digest} {name}"),
         Event::ChatOpened { chat, kind, .. } => format!("chat {chat} {kind:?}"),
         Event::ChatEnded { chat, reason } => format!("ended {chat} {reason:?}"),
         Event::Requests(list) => format!(

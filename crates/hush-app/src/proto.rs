@@ -70,6 +70,11 @@ pub enum Ctrl {
     Name(String),
     Card(String),
     Lock(bool),
+    /// A member of a room let in (or not) whoever sent the HS1 of this hash.
+    Decision {
+        admit: bool,
+        hs1: [u8; 32],
+    },
 }
 
 pub fn parse_ctrl(b: &[u8]) -> Option<Ctrl> {
@@ -79,6 +84,10 @@ pub fn parse_ctrl(b: &[u8]) -> Option<Ctrl> {
         "name" => str_max(&v["name"], 256).map(|n| Ctrl::Name(clean_name(n))),
         "card" => str_max(&v["card"], b64_len(hush_core::bundle::MAX_CARD)).map(|c| Ctrl::Card(c.to_string())),
         "lock" => v["locked"].as_bool().map(Ctrl::Lock),
+        t @ ("admit" | "refuse") => Some(Ctrl::Decision {
+            admit: t == "admit",
+            hs1: hush_core::b64::decode_array(v["hs1"].as_str()?).ok()?,
+        }),
         _ => None,
     }
 }
@@ -249,6 +258,16 @@ mod tests {
         assert_eq!(f.name, ".._a.txt");
         assert_eq!(f.mime, "application/octet-stream");
         assert_eq!(parse_ctrl(br#"{"t":"lock"}"#), None);
+        let digest = hush_core::b64::encode(&[7; 32]);
+        for (t, admit) in [("admit", true), ("refuse", false)] {
+            assert_eq!(
+                parse_ctrl(json!({"t": t, "hs1": digest}).to_string().as_bytes()),
+                Some(Ctrl::Decision { admit, hs1: [7; 32] })
+            );
+            for bad in [json!({"t": t}), json!({"t": t, "hs1": &digest[1..]})] {
+                assert_eq!(parse_ctrl(bad.to_string().as_bytes()), None);
+            }
+        }
         assert_eq!(
             parse_ctrl(br#"{"t":"name","name":" Bo\u0007b "}"#),
             Some(Ctrl::Name("Bob".into()))

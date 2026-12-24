@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use hush_app::signal::{LinkId, SignalConfig};
-use hush_app::{App, Config, Event, LocalHost, LocalIn, LocalKind, LocalMedium};
+use hush_app::{App, ChatId, Config, Event, LocalHost, LocalIn, LocalKind, LocalMedium};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -229,13 +229,69 @@ impl Events {
         }
     }
 
-    /// Forgets what was seen (to wait for a second occurrence).
-    pub fn clear(&mut self) {
+    /// Takes in what is already there.
+    pub fn drain(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             self.seen.push(ev);
         }
+    }
+
+    /// Forgets what was seen (to wait for a second occurrence).
+    pub fn clear(&mut self) {
+        self.drain();
         self.seen.clear();
     }
+}
+
+/// Someone running an engine, as an app or the CLI does.
+pub struct Person {
+    pub app: App,
+    pub ev: Events,
+    pub dir: tempfile::TempDir,
+}
+
+pub fn person(name: &str, device: Option<Arc<Device>>, vault: bool, relays: Vec<String>) -> Person {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let data = vault.then(|| dir.path().join("data"));
+    let mut cfg = config(name, out, data, relays);
+    cfg.local = device.is_some();
+    // Like the phone apps, the ones with nearby links.
+    cfg.discard_files = device.is_some();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let host = device.clone().map(|d| d as Arc<dyn LocalHost>);
+    let app = App::start(cfg, tx, host);
+    if let Some(d) = device {
+        d.attach(app.clone());
+    }
+    Person {
+        app,
+        ev: Events::new(rx),
+        dir,
+    }
+}
+
+pub async fn joined(p: &mut Person, chat: ChatId) -> (String, Vec<u8>) {
+    p.ev.wait("a peer", |e| match e {
+        Event::PeerJoined { chat: c, peer, sas, .. } if *c == chat => Some((peer.clone(), sas.clone())),
+        _ => None,
+    })
+    .await
+}
+
+pub async fn message(p: &mut Person, chat: ChatId, text: &str) -> String {
+    p.ev.wait(text, |e| match e {
+        Event::Message {
+            chat: c,
+            peer: Some(_),
+            text: t,
+            author,
+            ..
+        } if *c == chat && t == text => Some(author.clone()),
+        _ => None,
+    })
+    .await
 }
 
 /// A Nostr relay that does just what hush needs: ephemeral events of kind 21918, `#t` filters.

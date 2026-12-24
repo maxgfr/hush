@@ -99,12 +99,21 @@ pub enum EndReason {
     Mismatch,
     /// The handshake failed or timed out.
     Failed,
+    /// A member of the room did not let us in.
+    Refused,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatKind {
     Link {
         group: bool,
+        creator: bool,
+    },
+    /// A group under a chosen id, open as long as someone is in it.
+    Room {
+        id: String,
+        /// Entered with a passphrase; by approval otherwise.
+        passphrase: bool,
         creator: bool,
     },
     Contact {
@@ -149,6 +158,15 @@ pub enum Notice {
         reason: String,
     },
     NotACode,
+    /// Someone was let into the room, by us (`None`) or by another member.
+    LetIn {
+        name: String,
+        by: Option<String>,
+    },
+    TurnedAway {
+        name: String,
+        by: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,8 +201,9 @@ pub enum Event {
     ChatOpened {
         chat: ChatId,
         kind: ChatKind,
-        /// The link to share, for a link we created.
+        /// The link to share, for a link we created or any room.
         url: Option<String>,
+        /// `None` for a contact or a room: they do not expire.
         expires_ms: Option<u64>,
     },
     ChatStatus {
@@ -280,6 +299,21 @@ pub enum Event {
         chat: ChatId,
         notice: Notice,
     },
+    /// Someone asks to enter a room we are in: answer with `Cmd::Admit` or `Cmd::Refuse`.
+    Knock {
+        chat: ChatId,
+        /// What the answer is about (`H(HS1)`, base64url).
+        digest: String,
+        /// What they typed, cleaned: nothing proves it. May be empty.
+        name: String,
+        /// Someone in the room already goes by that name.
+        same_name: bool,
+    },
+    /// Nothing to answer any more: decided (by any member), silent, or the room is locked or full.
+    KnockGone {
+        chat: ChatId,
+        digest: String,
+    },
     /// A verified peer offers to save each other as contacts.
     CardOffer {
         chat: ChatId,
@@ -303,3 +337,46 @@ pub enum Event {
         chat: Option<ChatId>,
     },
 }
+
+/// What came of asking to open a room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomOpening {
+    Opened {
+        chat: ChatId,
+        url: String,
+    },
+    /// Someone is in it already: nothing was opened, join it instead.
+    AlreadyOpen {
+        passphrase: bool,
+    },
+}
+
+/// Why a room was not opened or entered (inside the `anyhow::Error` of the reply).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomError {
+    BadId,
+    /// To open one: under `hush_core::room::MIN_PASSPHRASE` characters.
+    ShortPassphrase,
+    NobodyThere,
+    PassphraseNeeded,
+    /// This engine is already in it, at its door, or looking for it.
+    AlreadyHere,
+}
+
+impl std::fmt::Display for RoomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use hush_core::room::{MAX_ID, MIN_ID, MIN_PASSPHRASE};
+        match self {
+            Self::BadId => write!(
+                f,
+                "a room id is {MIN_ID} to {MAX_ID} letters without accents and digits, with single hyphens between them if you like, and does not start with hush1"
+            ),
+            Self::ShortPassphrase => write!(f, "a room's passphrase has at least {MIN_PASSPHRASE} characters"),
+            Self::NobodyThere => f.write_str("nobody is in this room"),
+            Self::PassphraseNeeded => f.write_str("this room needs a passphrase"),
+            Self::AlreadyHere => f.write_str("this room is already open here"),
+        }
+    }
+}
+
+impl std::error::Error for RoomError {}

@@ -1,63 +1,16 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { close, createLink, HOST, open, person, say } from "./helpers";
+import { close, createLink, open, person, say } from "./helpers";
+import { PEER_BIN, robot } from "./peer";
 
-// The Rust engine the CLI and the mobile apps share, scripted: contacts and identifiers must work
-// between a phone and a browser exactly as between two browsers.
-const BIN = resolve(
-  process.cwd(),
-  "../target",
-  process.env.HUSH_CLI_PROFILE ?? "debug",
-  "examples/peer",
-);
+// Contacts and identifiers must work between a phone and a browser exactly as between two browsers.
 const PASS = "a long vault passphrase";
 
 test.use({ launchOptions: { args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] } });
-test.skip(!existsSync(BIN), `build it first (cargo build -p hush-app --example peer): ${BIN}`);
-
-interface Peer {
-  child: ChildProcess;
-  lines: string[];
-  send(line: string): void;
-  /** The first line matching, once it is printed. */
-  line(re: RegExp, timeout?: number): Promise<RegExpMatchArray>;
-}
-
-function robot(): Peer {
-  const data = mkdtempSync(join(tmpdir(), "hush-peer-"));
-  const child = spawn(BIN, ["--relay", `ws://${HOST}/relay`, "--data", data, "--name", "Robot"], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  const lines: string[] = [];
-  child.stdout?.on("data", (d: Buffer) => {
-    if (process.env.HUSH_E2E_VERBOSE) process.stderr.write(`[peer] ${d}`);
-    lines.push(...d.toString().split("\n").filter(Boolean));
-  });
-  return {
-    child,
-    lines,
-    send: (l) => child.stdin?.write(`${l}\n`),
-    async line(re, timeout = 60_000) {
-      let hit: RegExpMatchArray | null = null;
-      await expect
-        .poll(
-          () => {
-            for (const l of lines) {
-              hit = l.match(re);
-              if (hit) return true;
-            }
-            return false;
-          },
-          { timeout, message: `${re} in:\n${lines.join("\n")}` },
-        )
-        .toBe(true);
-      return hit as unknown as RegExpMatchArray;
-    },
-  };
-}
+test.skip(
+  !existsSync(PEER_BIN),
+  `build it first (cargo build -p hush-app --example peer): ${PEER_BIN}`,
+);
 
 async function createVault(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Contacts" }).click();

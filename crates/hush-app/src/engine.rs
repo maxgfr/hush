@@ -5,6 +5,7 @@
 //! - one ratcheting session per peer, carried by a nearby link, WebRTC, or the relays;
 //! - the application messages (`PROTOCOL.md` §4): text, files, deletions, timers, verification,
 //!   locking, contact cards;
+//! - named rooms: finding them, and who gets in (`engine/room.rs`);
 //! - saved contacts, identifiers and the vault (`contacts.rs`, `store.rs`).
 //!
 //! The CLI drives one link conversation; the mobile apps drive everything, and provide the
@@ -22,12 +23,14 @@ use hush_core::envelope::{BROADCAST, Envelope, PeerTag, kind};
 use hush_core::handshake::{Established, LinkCreator, LinkCreatorPending, LinkJoiner, LinkJoinerReady};
 use hush_core::kdf::Sha256;
 use hush_core::link::{Link, LinkKeys, Locator, Mode};
+use hush_core::room::RoomRoot;
 use hush_core::session::{Session, lane};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::api::{
     ChatId, ChatKind, ChatStatus, Config, EndReason, Event, LocalHost, LocalKind, LocalMedium, Notice, PathKind,
+    RoomOpening,
 };
 use crate::blossom::Blossom;
 use crate::contacts;
@@ -39,6 +42,10 @@ use crate::signal::{Channel, ChannelId, LinkId, Rendezvous, Via};
 use crate::store::{HistoryEntry, Store};
 use crate::text::{clean_name, clean_text, create_unique, guess_mime, sanitize_file_name};
 use crate::util::{new_id, now_ms, rng};
+
+mod room;
+
+use room::{Finding, RoomState, Round};
 
 const TICK: Duration = Duration::from_millis(500);
 const RESEND: Duration = Duration::from_secs(6);
@@ -93,6 +100,32 @@ pub enum Cmd {
         input: String,
         passphrase: Option<String>,
         reply: Reply<ChatId>,
+    },
+    /// Opens a room under a chosen id: entered with the passphrase, or by approval without one.
+    /// Asks first whether someone is in it, for about 6 s.
+    OpenRoom {
+        id: String,
+        passphrase: Option<String>,
+        /// Message timer for what we send there, in seconds (0 = off), until the next `SetTtl`.
+        ttl: u64,
+        reply: Reply<RoomOpening>,
+    },
+    /// Enters a room by its link, or by its id alone: a member then says how it is entered. The
+    /// reply comes before the approval, and fails with a [`crate::RoomError`].
+    JoinRoom {
+        input: String,
+        passphrase: Option<String>,
+        reply: Reply<ChatId>,
+    },
+    /// Lets in whoever knocked with this digest ([`Event::Knock`]), for every member.
+    Admit {
+        chat: ChatId,
+        digest: String,
+    },
+    /// Turns them away, for every member, unless another one lets them in.
+    Refuse {
+        chat: ChatId,
+        digest: String,
     },
     Send {
         chat: ChatId,
@@ -208,6 +241,21 @@ pub(crate) enum Internal {
     },
     Pow {
         key: String,
+        nonce: u64,
+    },
+    /// The stretched id of a room we look for, then its keys (Argon2id).
+    RoomRoot {
+        finding: u64,
+        result: Result<RoomRoot>,
+    },
+    RoomKeys {
+        finding: u64,
+        result: Result<LinkKeys>,
+    },
+    /// The proof of work of our knock.
+    Stamp {
+        chat: ChatId,
+        day: u32,
         nonce: u64,
     },
     /// A file we sealed on blob servers for peers without a direct path.
@@ -385,7 +433,9 @@ pub(crate) struct LinkConv {
     taken: HashSet<[u8; 32]>,
     answered: HashSet<PeerTag>,
     final_replies: HashMap<PeerTag, FinalLinkReply>,
-    expires_ms: u64,
+    /// `None` for a room.
+    expires_ms: Option<u64>,
+    room: Option<RoomState>,
 }
 
 pub(crate) struct Chat {
@@ -406,6 +456,8 @@ pub(crate) struct Chat {
     /// Sealed copies of our files, and the peers waiting for one being made.
     dropped: HashMap<String, DropCopy>,
     dropping: HashMap<String, Vec<PeerTag>>,
+    /// The message timer it was opened with, instead of the engine's.
+    ttl: Option<u64>,
     pub ended: bool,
 }
 
@@ -424,6 +476,7 @@ impl Chat {
             received: HashMap::new(),
             dropped: HashMap::new(),
             dropping: HashMap::new(),
+            ttl: None,
             ended: false,
         }
     }
@@ -462,6 +515,9 @@ pub(crate) struct Engine {
     pub(crate) contacts: contacts::State,
     stopping: Option<Reply<()>>,
     blossom: Blossom,
+    /// Rooms on their way to a conversation: being derived, or asked whether they are open.
+    findings: HashMap<u64, Finding>,
+    next_finding: u64,
 }
 
 impl Engine {
@@ -492,6 +548,8 @@ impl Engine {
             contacts: contacts::State::default(),
             stopping: None,
             blossom: Blossom::new(),
+            findings: HashMap::new(),
+            next_finding: 1,
         }
     }
 
@@ -570,6 +628,19 @@ impl Engine {
             } => {
                 let _ = reply.send(self.join_link(&input, passphrase));
             }
+            Cmd::OpenRoom {
+                id,
+                passphrase,
+                ttl,
+                reply,
+            } => self.open_room(&id, passphrase, ttl, reply),
+            Cmd::JoinRoom {
+                input,
+                passphrase,
+                reply,
+            } => self.join_room(&input, passphrase, reply),
+            Cmd::Admit { chat, digest } => self.decide_knock(chat, &digest, true),
+            Cmd::Refuse { chat, digest } => self.decide_knock(chat, &digest, false),
             Cmd::Send { chat, text } => self.send_text(chat, &text),
             Cmd::SendFile { chat, path } => {
                 if let Err(e) = self.offer_file(chat, path, None) {
@@ -616,7 +687,10 @@ impl Engine {
                 let resend: Vec<(ChatId, Vec<u8>)> = self
                     .chats
                     .iter()
-                    .filter_map(|(id, c)| c.link.as_ref()?.hs1.clone().map(|h| (*id, h)))
+                    .filter_map(|(id, c)| {
+                        let l = c.link.as_ref().filter(|l| l.room.is_none())?;
+                        Some((*id, l.hs1.clone()?))
+                    })
                     .collect();
                 if on {
                     for (chat, hs1) in resend {
@@ -641,7 +715,12 @@ impl Engine {
                     self.send_app(chat, &tag, lane::CTRL, json!({"t": "name", "name": n}));
                 }
             }
-            Cmd::SetTtl(ttl) => self.cfg.ttl = ttl.min(proto::MAX_TTL),
+            Cmd::SetTtl(ttl) => {
+                self.cfg.ttl = ttl.min(proto::MAX_TTL);
+                for c in self.chats.values_mut() {
+                    c.ttl = None;
+                }
+            }
             Cmd::SetBlossom(servers) => self.cfg.blossom = servers,
             Cmd::SetLocal(on) => {
                 self.cfg.local = on;
@@ -685,6 +764,9 @@ impl Engine {
                 }
             }
             Internal::Pow { key, nonce } => self.request_pow_ready(&key, nonce),
+            Internal::RoomRoot { finding, result } => self.room_root_ready(finding, result),
+            Internal::RoomKeys { finding, result } => self.room_keys_ready(finding, result),
+            Internal::Stamp { chat, day, nonce } => self.stamp_ready(chat, day, nonce),
             Internal::Dropped { chat, id, result } => self.dropped(chat, &id, result),
             Internal::Fetched { chat, tag, id, result } => self.fetched(chat, &tag, &id, result),
         }
@@ -692,6 +774,7 @@ impl Engine {
 
     fn on_tick(&mut self) {
         self.rdv.rotate();
+        self.tick_findings();
         let now = now_ms();
         let ids: Vec<ChatId> = self.chats.keys().copied().collect();
         for id in ids {
@@ -778,7 +861,7 @@ impl Engine {
         let pass = passphrase.filter(|p| !p.is_empty());
         let keys = link.keys(pass.as_deref()).map_err(|e| anyhow!("{e}"))?;
         let url = link.url(&self.cfg.base);
-        let id = self.open_link_chat(keys, true, link.expires_min * 60_000, Some(url.clone()));
+        let id = self.open_link_chat(keys, true, Some(link.expires_min * 60_000), Some(url.clone()), None);
         Ok((id, url))
     }
 
@@ -794,25 +877,39 @@ impl Engine {
         let keys = link
             .keys(if link.passphrase { pass.as_deref() } else { None })
             .map_err(|_| anyhow!("bad passphrase"))?;
-        let id = self.open_link_chat(keys, false, link.expires_min * 60_000, None);
-        let (state, hs1) = LinkJoiner::start(
-            &self.chats[&id].link.as_ref().expect("link chat").keys,
-            &proto::hello(&self.cfg.name, None),
-            &mut rng(),
-        );
-        if let Some(l) = self.chats.get_mut(&id).and_then(|c| c.link.as_mut()) {
-            l.joiner = Some(state);
-            l.hs1 = Some(hs1.clone());
-        }
-        self.send_hs1(id, &hs1);
+        let id = self.open_link_chat(keys, false, Some(link.expires_min * 60_000), None, None);
+        self.start_joining(id);
         Ok(id)
     }
 
-    fn open_link_chat(&mut self, keys: LinkKeys, creator: bool, expires_ms: u64, url: Option<String>) -> ChatId {
-        let group = keys.mode == Mode::Group;
+    fn start_joining(&mut self, chat: ChatId) {
+        let hello = proto::hello(&self.cfg.name, None);
+        let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) else {
+            return;
+        };
+        let (state, hs1) = LinkJoiner::start(&l.keys, &hello, &mut rng());
+        l.joiner = Some(state);
+        l.hs1 = Some(hs1.clone());
+        self.send_hs1(chat, &hs1);
+    }
+
+    fn open_link_chat(
+        &mut self,
+        keys: LinkKeys,
+        creator: bool,
+        expires_ms: Option<u64>,
+        url: Option<String>,
+        room: Option<RoomState>,
+    ) -> ChatId {
+        let group = matches!(keys.mode, Mode::Group | Mode::Room);
         let topic_keys = keys.clone();
-        let channel = self.rdv.add(Channel::new(*keys.env_key, move |d| topic_keys.topic(d)));
-        let mut chat = Chat::new(ChatKind::Link { group, creator }, group);
+        let topic = move |d| topic_keys.topic(d);
+        let (kind, channel) = match &room {
+            Some(r) => (r.kind(creator), Channel::public(*keys.env_key, topic)),
+            None => (ChatKind::Link { group, creator }, Channel::new(*keys.env_key, topic)),
+        };
+        let channel = self.rdv.add(channel);
+        let mut chat = Chat::new(kind.clone(), group);
         chat.status = ChatStatus::Waiting;
         chat.link = Some(LinkConv {
             keys,
@@ -828,14 +925,15 @@ impl Engine {
             answered: HashSet::new(),
             final_replies: HashMap::new(),
             expires_ms,
+            room,
         });
         let id = self.new_chat(chat);
         self.link_channels.insert(channel, id);
         self.emit(Event::ChatOpened {
             chat: id,
-            kind: ChatKind::Link { group, creator },
+            kind,
             url,
-            expires_ms: Some(expires_ms),
+            expires_ms,
         });
         self.emit(Event::ChatStatus {
             chat: id,
@@ -853,6 +951,11 @@ impl Engine {
         let Some(ch) = self.link_channel(chat) else { return };
         if let Some(l) = self.chats.get_mut(&chat).and_then(|c| c.link.as_mut()) {
             l.last_hs1 = Instant::now();
+            // By approval, HS1 only travels inside a knock.
+            if l.room.as_ref().is_some_and(|r| !r.passphrase) {
+                self.send_knock(chat);
+                return;
+            }
         }
         if let Some(code) = self.rdv.send(ch, kind::HS1, hs1, None)
             && self.rdv.manual
@@ -912,11 +1015,24 @@ impl Engine {
             let _ = r.send(RtcCmd::Close);
         }
         let waiting = c.peers.is_empty();
-        if waiting && now >= l.expires_ms && l.awaiting.is_empty() && l.creating.is_empty() && l.joining.is_empty() {
+        let expired = l.expires_ms.is_some_and(|at| now >= at);
+        if waiting && expired && l.awaiting.is_empty() && l.creating.is_empty() && l.joining.is_empty() {
             self.end_chat(id, EndReason::Expired);
             return;
         }
-        let resend = waiting && l.hs1.is_some() && l.last_hs1.elapsed() >= RESEND && !self.rdv.manual;
+        let due = l.hs1.is_some() && l.last_hs1.elapsed() >= RESEND;
+        let resend = match &mut l.room {
+            Some(_) if !due => false,
+            Some(r) => match r.next_round() {
+                Round::Ask => true,
+                Round::Settled => {
+                    l.joiner = None;
+                    l.hs1 = None;
+                    false
+                }
+            },
+            None => due && waiting && !self.rdv.manual,
+        };
         let hs1 = resend.then(|| l.hs1.clone().expect("checked"));
         // HS3 has no explicit response: retransmit its exact bytes within fresh
         // envelopes until WebRTC connects or the pending window expires.
@@ -935,6 +1051,7 @@ impl Engine {
         for (tag, hs3) in replies {
             self.send_link(id, kind::HS3, &hs3, tag);
         }
+        self.tick_room(id);
     }
 
     pub(crate) fn set_status(&mut self, chat: ChatId, status: ChatStatus) {
@@ -944,6 +1061,14 @@ impl Engine {
         {
             c.status = status;
             self.emit(Event::ChatStatus { chat, status });
+        }
+    }
+
+    /// A handshake is under way. A room with people in it is open all the same.
+    fn set_connecting(&mut self, chat: ChatId) {
+        let open = |c: &Chat| !c.peers.is_empty() && c.link.as_ref().is_some_and(|l| l.room.is_some());
+        if !self.chats.get(&chat).is_some_and(open) {
+            self.set_status(chat, ChatStatus::Connecting);
         }
     }
 
@@ -957,6 +1082,9 @@ impl Engine {
             return;
         }
         if let Some(&chat) = self.link_channels.get(&ch) {
+            if self.on_room_envelope(chat, &env) {
+                return;
+            }
             let to_us = env.to != BROADCAST;
             match env.kind {
                 kind::HS1 => self.on_hs1(chat, env.from, &env.body, via.link()),
@@ -972,11 +1100,15 @@ impl Engine {
             }
             return;
         }
+        if self.on_finding_envelope(ch, &env) {
+            return;
+        }
         self.on_contact_envelope(ch, env, via);
     }
 
     fn is_member(c: &Chat) -> bool {
-        c.link.as_ref().is_some_and(|l| l.creator) || !c.peers.is_empty()
+        let link = c.link.as_ref();
+        !c.peers.is_empty() || link.is_some_and(|l| l.creator || l.room.as_ref().is_some_and(|r| r.entered))
     }
 
     /// `local`: the nearby link this HS1 came over. Only then is the session kept off the
@@ -1013,7 +1145,7 @@ impl Engine {
             return; // not someone holding this link (or a wrong passphrase)
         };
         let name = proto::parse_hello(&payload).map(|h| h.name).unwrap_or_default();
-        self.set_status(chat, ChatStatus::Connecting);
+        self.set_connecting(chat);
         let (opts, rtc_tx) = (self.rtc_opts(), self.rtc_tx.clone());
         let l = self
             .chats
@@ -1121,6 +1253,7 @@ impl Engine {
         }
         let ch = self.link_channel(chat);
         self.add_peer(chat, from, &est, a.name, a.rtc, ch, false);
+        self.hs1_spent(chat, from, &a.hs1);
     }
 
     fn on_hs2(&mut self, chat: ChatId, from: PeerTag, hs2: &[u8], via: Option<LinkId>) {
@@ -1128,9 +1261,10 @@ impl Engine {
         let local = via.or_else(|| ch.and_then(|ch| self.rdv.local_peer(ch, &from)));
         let Some(c) = self.chats.get(&chat) else { return };
         let Some(l) = c.link.as_ref() else { return };
+        let yields = self.yields_to(l, &from);
         // A one-to-one link answers one member: a second HS2 (someone else holding the link,
         // racing the creator's) would add a hidden peer to the conversation.
-        if l.answered.contains(&from)
+        if (l.answered.contains(&from) && !yields)
             || (!c.group && (!c.peers.is_empty() || !l.joining.is_empty()))
             || c.peers.len() + l.joining.len() >= MAX_GROUP - 1
             || l.joining.len() >= MAX_PENDING
@@ -1148,7 +1282,13 @@ impl Engine {
             return;
         };
         let hello = proto::parse_hello(&payload).unwrap_or_default();
-        self.set_status(chat, ChatStatus::Connecting);
+        if yields {
+            if hello.sdp.is_none() {
+                return;
+            }
+            self.drop_answer(chat, &from);
+        }
+        self.set_connecting(chat);
         let (opts, rtc_tx) = (self.rtc_opts(), self.rtc_tx.clone());
         let l = self
             .chats
@@ -1315,6 +1455,7 @@ impl Engine {
         if locked {
             self.send_app(chat, &tag, lane::CTRL, json!({"t": "lock", "locked": true}));
         }
+        self.room_joined(chat, &tag);
         self.refresh_discovery();
     }
 
@@ -1397,6 +1538,9 @@ impl Engine {
             }
             RtcEvent::Frame(frame) => self.on_frame(chat, &tag, &frame, None),
             RtcEvent::Closed => {
+                if self.closed_earlier(chat, &tag) {
+                    return;
+                }
                 if let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(&tag)) {
                     p.rtc_open = false;
                     p.rtc = None;
@@ -1491,6 +1635,14 @@ impl Engine {
         let Some(p) = c.peers.remove(tag) else { return };
         let group = c.group;
         discard_partial(&p);
+        if let Some(room) = c.link.as_mut().and_then(|l| {
+            // The same tab may come back to a room: its tag stays, its next HS1 is a new one.
+            l.room.is_some().then(|| l.answered.remove(tag));
+            l.room.as_mut()
+        }) && p.rtc.is_some()
+        {
+            room.closing(*tag);
+        }
         if let Some(r) = p.rtc.clone() {
             close_later(r);
         }
@@ -1509,8 +1661,10 @@ impl Engine {
                 chat,
                 notice: Notice::Left { name: p.name },
             });
-            let empty = self.chats.get(&chat).is_some_and(|c| c.peers.is_empty());
-            if empty && !self.chats[&chat].link.as_ref().is_some_and(|l| l.creator) {
+            let c = &self.chats[&chat];
+            // Alone in a room, whoever opened it waits like anyone else.
+            let stays = c.link.as_ref().is_some_and(|l| l.creator && l.room.is_none());
+            if c.peers.is_empty() && !stays {
                 self.set_status(chat, ChatStatus::Waiting);
             }
         } else {
@@ -1648,9 +1802,13 @@ impl Engine {
                     chat,
                     notice: Notice::Locked { by, locked },
                 });
+                if locked {
+                    self.drop_knocks(chat);
+                }
                 self.refresh_discovery();
             }
             Ctrl::Card(card) => self.on_card(chat, tag, &card),
+            Ctrl::Decision { admit, hs1 } => self.on_decision(chat, tag, admit, hs1),
         }
     }
 
@@ -1781,9 +1939,10 @@ impl Engine {
         let id = new_id();
         let ts = now_ms();
         let mut v = json!({"t": "msg", "id": id, "ts": ts, "text": text});
-        let expires_at = (self.cfg.ttl > 0).then(|| {
-            v["ttl"] = json!(self.cfg.ttl);
-            ts + self.cfg.ttl * 1000
+        let ttl = c.ttl.unwrap_or(self.cfg.ttl);
+        let expires_at = (ttl > 0).then(|| {
+            v["ttl"] = json!(ttl);
+            ts + ttl * 1000
         });
         self.broadcast_app(chat, lane::CHAT, &v);
         if let Some(c) = self.chats.get_mut(&chat) {
@@ -1867,6 +2026,9 @@ impl Engine {
         c.locked = locked;
         self.broadcast_app(chat, lane::CTRL, &json!({"t": "lock", "locked": locked}));
         self.emit(Event::Locked { chat, locked });
+        if locked {
+            self.drop_knocks(chat);
+        }
         self.refresh_discovery();
     }
 
@@ -1945,9 +2107,10 @@ impl Engine {
         if let Some(r) = rel.filter(|r| r.contains('/')) {
             offer["path"] = json!(r);
         }
-        let expires_at = (self.cfg.ttl > 0).then(|| {
-            offer["ttl"] = json!(self.cfg.ttl);
-            ts + self.cfg.ttl * 1000
+        let ttl = c.ttl.unwrap_or(self.cfg.ttl);
+        let expires_at = (ttl > 0).then(|| {
+            offer["ttl"] = json!(ttl);
+            ts + ttl * 1000
         });
         if let Some(c) = self.chats.get_mut(&chat) {
             let rel = offer["path"].as_str().map_or_else(|| name.clone(), str::to_string);
@@ -2629,6 +2792,8 @@ impl Engine {
     /// - a link we opened is looked for until we are connected;
     /// - saved contacts not connected: the side that starts handshakes looks, the other
     ///   advertises (so the two do not dial each other at once).
+    ///
+    /// Never a room: its id can be guessed, so its token would tell anyone nearby who is in it.
     pub(crate) fn refresh_discovery(&mut self) {
         let Some(host) = self.host.clone() else { return };
         let (mut adv, mut scan) = (Vec::new(), Vec::new());
@@ -2641,7 +2806,7 @@ impl Engine {
             };
             for (ch, chat) in &self.link_channels {
                 let Some(c) = self.chats.get(chat) else { continue };
-                if c.ended {
+                if c.ended || c.link.as_ref().is_some_and(|l| l.room.is_some()) {
                     continue;
                 }
                 let creator = c.link.as_ref().is_some_and(|l| l.creator);

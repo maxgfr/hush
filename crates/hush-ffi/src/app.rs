@@ -401,8 +401,8 @@ fn path(p: PathKind) -> PeerPath {
     }
 }
 
-fn notice(n: Notice) -> NoticeKind {
-    match n {
+fn notice(n: Notice) -> Option<NoticeKind> {
+    Some(match n {
         Notice::Joined { name } => NoticeKind::Joined { name },
         Notice::Left { name } => NoticeKind::Left { name },
         Notice::Renamed { old, name } => NoticeKind::Renamed { old, name },
@@ -414,12 +414,15 @@ fn notice(n: Notice) -> NoticeKind {
         Notice::FilesNeedDirect => NoticeKind::FilesNeedDirect,
         Notice::CannotSend { reason } => NoticeKind::CannotSend { reason },
         Notice::NotACode => NoticeKind::NotACode,
-    }
+        Notice::LetIn { .. } | Notice::TurnedAway { .. } => return None,
+    })
 }
 
-impl From<Event> for AppEvent {
-    fn from(e: Event) -> Self {
-        match e {
+impl AppEvent {
+    /// The phone apps have no rooms yet: `join_link` refuses them, and what is only about rooms has
+    /// no equivalent here.
+    fn from_engine(e: Event) -> Option<Self> {
+        Some(match e {
             Event::ChatOpened {
                 chat,
                 kind,
@@ -431,6 +434,7 @@ impl From<Event> for AppEvent {
                     ChatKind::Link { group, creator } => ChatType::Link { group, creator },
                     ChatKind::Contact { key } => ChatType::Contact { key },
                     ChatKind::Stranger { id } => ChatType::Stranger { id },
+                    ChatKind::Room { .. } => return None,
                 },
                 url,
                 expires_ms,
@@ -523,7 +527,7 @@ impl From<Event> for AppEvent {
             Event::FileDelivered { chat, id, peer } => AppEvent::FileDelivered { chat, id, peer },
             Event::Notice { chat, notice: n } => AppEvent::Notice {
                 chat,
-                notice: notice(n),
+                notice: notice(n)?,
             },
             Event::CardOffer { chat, peer, name, id } => AppEvent::CardOffer { chat, peer, name, id },
             Event::ChatEnded { chat, reason } => AppEvent::ChatEnded {
@@ -535,6 +539,7 @@ impl From<Event> for AppEvent {
                     EndReason::Expired => Ending::Expired,
                     EndReason::Mismatch => Ending::Mismatch,
                     EndReason::Failed => Ending::Failed,
+                    EndReason::Refused => return None,
                 },
             },
             Event::Vault(v) => AppEvent::Vault {
@@ -579,7 +584,8 @@ impl From<Event> for AppEvent {
                 },
                 chat,
             },
-        }
+            Event::Knock { .. } | Event::KnockGone { .. } => return None,
+        })
     }
 }
 
@@ -730,7 +736,9 @@ impl HushApp {
         };
         rt.spawn(async move {
             while let Some(ev) = rx.recv().await {
-                listener.on_event(ev.into());
+                if let Some(ev) = AppEvent::from_engine(ev) {
+                    listener.on_event(ev);
+                }
             }
         });
         Ok(Arc::new(Self { rt, app }))
@@ -1161,6 +1169,12 @@ mod tests {
             link_info("https://x/#1.s.AAAA.1".into()),
             Err(HushError::Core { .. })
         ));
+        // Rooms are for the web app and the CLI so far: a phone refuses them like any bad link.
+        for room in ["https://hush.maxgfr.fr/#3.n.max-team", "3.n.max-team.p", "max-team"] {
+            assert!(link_info(room.into()).is_err());
+            let pass = Some("correct horse battery".into());
+            assert!(matches!(app.join_link(room.into(), pass), Err(HushError::App { .. })));
+        }
         assert!(app.unlock_vault("nothing yet".into()).is_err());
         app.create_vault("a long passphrase".into()).unwrap();
         assert!(app.ensure_identity().unwrap().starts_with("hush1"));

@@ -1160,7 +1160,7 @@ impl Engine {
                     self.store_contact(chat, tag);
                 }
             }
-            ChatKind::Link { .. } => {
+            ChatKind::Link { .. } | ChatKind::Room { .. } => {
                 if let Some(p) = self.chats.get_mut(&chat).and_then(|c| c.peers.get_mut(tag)) {
                     p.card = Some(info);
                 }
