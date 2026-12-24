@@ -88,5 +88,8 @@ test("the link to share keeps the address of the app, without the language of th
   const link = `https://hush.example/#${c.fragment}`;
   expect(c.url("https://hush.example/#old")).toBe(link);
   expect(c.url("https://hush.example/?lang=fr#old")).toBe(link);
+  // Untouched otherwise: a page of the app already open there follows the link without a reload.
+  const relay = "https://hush.example/?relay=wss://relay.example/";
+  expect(c.url(`${relay}#old`)).toBe(`${relay}#${c.fragment}`);
   expect(c.url("https://hush.example/?lang=fr&relay=x")).toBe(link.replace("#", "?relay=x#"));
 });

@@ -142,7 +142,8 @@ export class Conversation extends Chat {
   /** The link to share (group members can share it too), without the language of this visit. */
   url(base: string): string {
     const app = new URL(base);
-    app.searchParams.delete("lang");
+    // Only when there is one: this rewrites the rest of the query, another address for the browser.
+    if (app.searchParams.has("lang")) app.searchParams.delete("lang");
     app.hash = this.fragment;
     return app.href;
   }
