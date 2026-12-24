@@ -239,18 +239,22 @@ impl LinkCreatorPending {
 impl LinkCreator {
     /// Reads HS3 and finishes; returns the joiner's last payload (the SDP answer).
     ///
+    /// Works on a copy of the state: on a public channel (a room's) anyone can send an HS3 that does
+    /// not match, and it must not cost the real one its handshake.
+    ///
     /// # Errors
     /// [`Error::Decrypt`] when HS3 does not match, [`Error::BadSignature`] when the revealed nonce
     /// does not match its commitment.
-    pub fn read_hs3(mut self, hs3: &[u8]) -> Result<(Vec<u8>, Established)> {
-        let pt = self.ss.decrypt_and_hash(hs3)?;
+    pub fn read_hs3(&self, hs3: &[u8]) -> Result<(Vec<u8>, Established)> {
+        let mut ss = self.ss.fork();
+        let pt = ss.decrypt_and_hash(hs3)?;
         let (nonce_j, payload) = split_nonce(&pt)?;
         if !crate::kdf::ct_eq(&sas::commit(&nonce_j), &self.commit_j) {
             return Err(Error::BadSignature);
         }
-        let hash = self.ss.handshake_hash();
+        let hash = ss.handshake_hash();
         let est = Established {
-            root: Zeroizing::new(self.ss.split()),
+            root: Zeroizing::new(ss.split()),
             hash,
             sas: Some(sas::derive(&self.sas_hash, &self.nonce_c, &nonce_j)),
             initiator: false,
@@ -601,6 +605,27 @@ mod tests {
         let (mut hs3, _) = ready.write_hs3(b"");
         hs3[0] ^= 1;
         assert!(creator.read_hs3(&hs3).is_err());
+    }
+
+    #[test]
+    fn a_wrong_hs3_does_not_cost_the_real_one() {
+        let mut rng = crate::test_rng::rng();
+        let (link, kc) = link_keys();
+        let kj = link.keys(None).unwrap();
+        let (joiner, hs1) = LinkJoiner::start(&kj, b"", &mut rng);
+        let (pending, _) = LinkCreatorPending::read_hs1(&kc, &hs1).unwrap();
+        let (creator, hs2) = pending.write_hs2(b"offer", &mut rng).unwrap();
+        let (ready, _) = joiner.read_hs2(&hs2).unwrap();
+        let (hs3, ej) = ready.write_hs3(b"answer");
+        let mut forged = hs3.clone();
+        forged[0] ^= 1;
+        assert!(creator.read_hs3(&forged).is_err());
+        assert!(creator.read_hs3(&[]).is_err());
+        assert!(creator.read_hs3(&[7; 100]).is_err());
+        let (payload, ec) = creator.read_hs3(&hs3).unwrap();
+        assert_eq!(payload, b"answer");
+        assert_eq!(*ej.root, *ec.root);
+        assert_eq!(ej.sas, ec.sas);
     }
 
     #[test]

@@ -345,7 +345,7 @@ impl LinkCreatorPending {
         let state = self.inner.take().ok_or(err(Error::BadState))?;
         let (next, hs2) = state.write_hs2(payload, &mut rng()).map_err(err)?;
         let o = Object::new();
-        set(&o, "state", LinkCreator { inner: Some(next) });
+        set(&o, "state", LinkCreator { inner: next });
         set(&o, "hs2", bytes(&hs2));
         Ok(o)
     }
@@ -353,16 +353,15 @@ impl LinkCreatorPending {
 
 #[wasm_bindgen]
 pub struct LinkCreator {
-    inner: Option<hs::LinkCreator>,
+    inner: hs::LinkCreator,
 }
 
 #[wasm_bindgen]
 impl LinkCreator {
-    /// `{ payload, session, sas, hash }`.
+    /// `{ payload, session, sas, hash }`. When it throws, the real HS3 can still be read.
     #[wasm_bindgen(js_name = readHs3)]
-    pub fn read_hs3(&mut self, hs3: &[u8], now: f64) -> Result<Object, JsError> {
-        let state = self.inner.take().ok_or(err(Error::BadState))?;
-        let (payload, est) = state.read_hs3(hs3).map_err(err)?;
+    pub fn read_hs3(&self, hs3: &[u8], now: f64) -> Result<Object, JsError> {
+        let (payload, est) = self.inner.read_hs3(hs3).map_err(err)?;
         let o = established(&est, now);
         set(&o, "payload", bytes(&payload));
         Ok(o)

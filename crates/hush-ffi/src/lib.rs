@@ -322,10 +322,11 @@ pub struct LinkCreator {
 impl LinkCreator {
     /// `message` is the joiner's last payload.
     pub fn read_hs3(&self, hs3: Vec<u8>, now_ms: u64) -> Res<Finished> {
-        let state = locked(&self.inner)
-            .take()
-            .ok_or(HushError::from(hush_core::Error::BadState))?;
+        let mut inner = locked(&self.inner);
+        let state = inner.as_ref().ok_or(HushError::from(hush_core::Error::BadState))?;
         let (payload, est) = state.read_hs3(&hs3)?;
+        // Good for one session; one that fails leaves the state for the real message.
+        *inner = None;
         Ok(finished(payload, &est, now_ms))
     }
 }
