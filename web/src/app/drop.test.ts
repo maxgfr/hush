@@ -101,14 +101,8 @@ describe("a one-time drop", () => {
     drop.close();
   });
 
-  test("received directly, the sender (who deletes the copy) hears it only then too", async () => {
-    const drop = await incoming(true);
-    const f = drop.manifest.value?.files[0];
-    if (!f) throw new Error("no file");
-    const item = newFileItem(
-      { id: "a".repeat(16), name: f.path, size: f.size, mime: f.mime, sha256: toHex(f.sha256) },
-      {} as PeerConn,
-    );
+  /** The sender is there, and hands the file over directly. Returns the files it is told of. */
+  function direct(drop: IncomingDrop, item: ReturnType<typeof newFileItem>): string[] {
     item.blob = new Blob(["the only copy"]);
     item.state.value = "done";
     const told: string[] = [];
@@ -119,6 +113,18 @@ describe("a one-time drop", () => {
     } as unknown as Conversation;
     drop.offers.value = [item];
     drop.online.value = true;
+    return told;
+  }
+
+  test("received directly, the sender (who deletes the copy) hears it only then too", async () => {
+    const drop = await incoming(true);
+    const f = drop.manifest.value?.files[0];
+    if (!f) throw new Error("no file");
+    const item = newFileItem(
+      { id: "a".repeat(16), name: f.path, size: f.size, mime: f.mime, sha256: toHex(f.sha256) },
+      {} as PeerConn,
+    );
+    const told = direct(drop, item);
 
     await drop.save();
     expect(drop.source.value).toBe("p2p");
@@ -127,6 +133,30 @@ describe("a one-time drop", () => {
     await drop.confirmSaved();
     expect(told).toEqual([item.id]);
     expect(blobs.size).toBe(0);
+    drop.close();
+  });
+
+  test("a copy that could not be read may be one-time: the sender waits as well", async () => {
+    const fragment = hush().dropLinkNew(60, false, Date.now());
+    // Nothing at that address for us: the server is down, or blocked here.
+    const drop = IncomingDrop.link(
+      hush().dropLinkWithLocator(fragment, new Uint8Array(32).fill(7), [HOST]),
+    );
+    const data = new TextEncoder().encode("the only copy");
+    const sha256 = toHex(hush().sha256(data));
+    const item = newFileItem(
+      { id: "a".repeat(16), name: "a.txt", size: data.length, mime: "text/plain", sha256 },
+      {} as PeerConn,
+    );
+    const told = direct(drop, item);
+    for (let i = 0; i < 200 && !drop.canSave(); i++) await new Promise((r) => setTimeout(r, 10));
+
+    await drop.save();
+    expect(drop.state.value).toBe("done");
+    expect(told).toEqual([]);
+    expect(drop.unconfirmed.value).toBe(true);
+    await drop.confirmSaved();
+    expect(told).toEqual([item.id]);
     drop.close();
   });
 });

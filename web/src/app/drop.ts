@@ -573,8 +573,9 @@ export class IncomingDrop {
       this.state.value = "done";
       // From the sender, the files may come before the header that says it is a one-time drop.
       await this.opened;
+      // A header that could not be read may say it too: the sender knows, and is as final.
       this.unconfirmed.value =
-        !sink.certain && !!this.locator && this.manifest.value?.once === true;
+        !sink.certain && !!this.locator && this.manifest.value?.once !== false;
       if (!this.unconfirmed.value) await this.settle();
     } catch (e) {
       await sink.abort(message(e)).catch(() => {});
