@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { open, person } from "./helpers";
+import { BASE, open, person } from "./helpers";
 
 /** What the sealed store holds for the TURN password, and which hush databases exist. */
 function atRest(page: import("@playwright/test").Page, secret: string) {
@@ -112,4 +112,16 @@ test("a full storage is reported instead of claiming the change was saved", asyn
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByTestId("settings-unsaved")).toBeVisible();
   await expect(page.getByRole("button", { name: "Saved" })).toHaveCount(0);
+});
+
+test("a French browser opens in English; French once picked stays", async ({ browser }) => {
+  const ctx = await browser.newContext({ locale: "fr-FR" });
+  const page = await ctx.newPage();
+  await page.goto(`${BASE}/?nosw`);
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  expect(await page.evaluate(() => localStorage.getItem("hush.lang"))).toBeNull();
+  await page.getByRole("button", { name: "Language" }).click();
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("lang", "fr");
+  await ctx.close();
 });

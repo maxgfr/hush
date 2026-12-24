@@ -1,4 +1,4 @@
-/** UI strings, French and English. The language follows the browser, and can be switched. */
+/** UI strings, French and English. English until the visitor picks French. */
 import { signal } from "@preact/signals";
 
 const fr = {
@@ -522,9 +522,7 @@ function initial(): Lang {
   } catch {
     // no storage
   }
-  return typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("fr")
-    ? "fr"
-    : "en";
+  return "en";
 }
 
 export const lang = signal<Lang>(typeof window === "undefined" ? "en" : initial());
