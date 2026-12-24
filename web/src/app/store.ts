@@ -17,7 +17,7 @@ import {
   parseStoredBundle,
   type Vault,
 } from "../core/wasm";
-import { fromB64u, fromUtf8, toB64u, toHex, utf8 } from "../lib/bytes";
+import { equalBytes, fromB64u, fromUtf8, toB64u, toHex, utf8 } from "../lib/bytes";
 import { cleanName } from "./protocol";
 
 export interface Contact {
@@ -62,6 +62,8 @@ const HEADER = "vault-header";
 const MAX_HISTORY = 2000;
 
 let vault: Vault | null = null;
+/** The header `vault` was opened with. */
+let opened: Uint8Array | null = null;
 
 function db(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -140,12 +142,15 @@ async function transact<T>(keys: Key[], work: (r: Records) => T): Promise<T> {
         if (get.result) found.set(k, get.result);
       };
     }
+    const index = s.get(at("index", "contacts"));
     // Asked for last, so answered last.
-    const header = s.get(HEADER);
+    const header = s.get(HEADER) as IDBRequest<Uint8Array | undefined>;
     header.onsuccess = () => {
       try {
-        // Erased in another tab: what this one still holds must not be written again.
-        if (!header.result) throw new Error("no vault");
+        // Erased in another tab: what this one still holds must not be written again, nor in a
+        // vault made since, which has no record under our key and could never read it.
+        const h = header.result;
+        if (!h || !(index.result || (opened && equalBytes(h, opened)))) throw new Error("no vault");
         result = work(records);
       } catch (e) {
         failure = e;
@@ -231,6 +236,7 @@ export async function createVault(passphrase: string): Promise<void> {
     throw new Error("VaultExists");
   }
   vault = res.vault;
+  opened = res.header;
   await updateRecord<string[]>("index", "contacts", (old) => old ?? []);
   vaultState.value = "unlocked";
   await loadAll();
@@ -244,6 +250,7 @@ export async function unlockVault(passphrase: string): Promise<void> {
   if (problem) throw new Error(problem);
   try {
     vault = hush().Vault.unlock(normalizePassphrase(passphrase), header);
+    opened = header;
   } catch (e) {
     throw coreError(e) === "Decrypt" ? e : new Error("damaged");
   }

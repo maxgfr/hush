@@ -246,6 +246,26 @@ describe("erasing the vault", () => {
     expect(await failure(saveContact(person("Eve")))).toBe("no vault");
     expect(stored().size).toBe(0);
   }, 30_000);
+
+  test("a tab still unlocked saves nothing in the vault that replaced its own", async () => {
+    await createVault(PASS);
+    await saveContact(person("Bob"));
+    // Another tab erased it, and made a new one.
+    const old = new Map(stored());
+    lockVault();
+    stored().clear();
+    await createVault("another passphrase");
+    const next = new Map(stored());
+    lockVault();
+    idb.databases.set("hush", old);
+    await unlockVault(PASS);
+    idb.databases.set("hush", new Map(next));
+
+    // It could never be read again: better said than lost.
+    expect(await failure(saveContact(person("Eve")))).toBe("no vault");
+    expect(contacts.value.map((c) => c.name)).toEqual(["Bob"]);
+    expect(stored()).toEqual(next);
+  }, 30_000);
 });
 
 describe("why a vault does not open", () => {
