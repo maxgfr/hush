@@ -22,7 +22,7 @@
 | One-to-one links | The first person to open the link takes it. A latecomer is told "link already used", which reveals an interception. |
 | Accidental reload | The same browser tab can reconnect to an open peer using a new encrypted session; the address bar holds a local route, not a shareable invite. It does not restore past messages on the reloaded side. |
 | Group links | A full mesh of pairwise post-quantum sessions, up to 16 people. The room can be locked. |
-| Named rooms | A group under an ID you choose, easy to say aloud: `max-team`. The ID only leads to the room. To enter, someone inside accepts you, or you know the room's passphrase. It is open as long as someone is in it. Web app and CLI only: the phone apps do not support rooms yet. |
+| Named rooms | A group under an ID you choose, easy to say aloud: `max-team`. The ID only leads to the room. To enter, someone inside accepts you, or you know the room's passphrase. It is open as long as someone is in it. An ID can also serve to send files and folders: whoever enters is offered them, directly from your device, as long as your page or CLI is open. Web app and CLI only: the phone apps do not support rooms yet. |
 | Files | Up to 4 GB, files and folders, sent peer to peer and checked with SHA-256. Without a direct path they come through a sealed copy. |
 | Drops | Send files by link, like a transfer service: peer to peer while you are both online, otherwise from a sealed copy on public blob servers that only ever see ciphertext. One-time or not, with a passphrase, or sealed to contacts or yourself so the link holds no key. |
 | Disappearing messages | A timer from 30 s to 1 week, enforced on both sides. |
@@ -63,6 +63,8 @@ hush chat 'https://hush.maxgfr.fr/#3.s.…'
 hush room max-team                          # open a room under an ID, and let each person in
 hush room max-team --passphrase             # or: whoever knows the passphrase enters (it is asked for)
 hush chat max-team                          # join a room by its ID (or its link)
+hush send photos/ --room max-team           # offer files to whoever enters, until Ctrl-C; nothing stored
+hush receive max-team --out ~/Downloads     # ask to enter; asks you before it saves someone's files
 hush send report.pdf photos/                # prints a link: peer to peer now, a sealed copy for later
 hush send film.mkv --p2p-only               # nothing stored: the link works while this runs
 hush send contrat.pdf --to Alice --identity hush-backup.hush   # sealed to a contact, signed by you
@@ -73,7 +75,7 @@ hush new --group --expires 1440             # just print a link
 ```
 
 In a chat:
-- `/ok` and `/no` confirm or reject the emojis.
+- `/ok` and `/no` confirm or reject the emojis. When several people are there, say whose: `/ok 2`, with the number given when they came in.
 - `/file PATH` sends a file.
 - `/get ID` downloads one.
 - `/code CODE` pastes an offline code.
@@ -85,6 +87,7 @@ Useful flags:
 - `--ttl SECONDS` for disappearing messages.
 - `--relay-only --turn URL` to hide your IP address.
 - `--server HOST` (or `HUSH_BLOSSOM`) for the blob servers of sealed copies, `--no-servers` for none.
+- `--yes` makes `hush receive` save what anyone in a room offers without asking, for scripts. It is needed without a terminal in a room entered by approval, and has no effect elsewhere. In a room, `hush receive` ends once everyone whose files you take has offered them all and they arrived. It exits with 1 if some did not, or if their sender could not read some, and with 7 if you accept no one's files (`hush receive --help` lists the codes).
 - `--once` deletes a drop after its first download (it otherwise stays until it expires); `--expires MINUTES` (10 to 10080).
 - `--offline` to swap QR codes with no network.
 

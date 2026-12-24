@@ -111,7 +111,13 @@ The payloads are UTF-8 JSON:
 - HS2: `{"v":1,"name":…,"sdp":<offer>}` (web drop links may also carry an optional `dropCount` integer, from 1 to 4096, to indicate how many file offers the recipient must wait for; older clients ignore it).
 - HS3: `{"v":1,"sdp":<answer>}`
 
+A room's HS1 carries two more fields, `at` and `tag` (§10). Links and groups have neither.
+
 **An HS2 is answered once.** The envelope's sender tag is not part of the handshake, and anyone holding the link can seal an HS2 again under another tag. A joiner therefore remembers each HS2 it answered by its hash, whoever sends it, and only ever sends the same HS3 bytes again: a second HS3 would reuse a key and a nonce, and a second session would start from the same root.
+
+**A wrong HS3 changes nothing.** Whoever can write on the channel can send one under J's tag before the real one, and in a room that is anyone who guessed the id. C reads an HS3 on a copy of its state: one that does not open, or does not match the commitment, is dropped, while the handshake, its connection and its 45 s of patience stay. The entry goes when the right HS3 comes, or when its time is over.
+
+**Capacity.** A group or a room holds 16 people. Each member counts itself, the people it has a session with, and those it is in a handshake with on either side (making or having sent an HS2, answering one), each tag once. It starts no handshake that would go over 16. (In a room, someone who has gone silent does not hold a place: §10.) It checks its sessions again before one is added, since others may have been faster: C then closes the new session with a BYE as soon as the HS3 is read and shows nobody, and J sends no HS3.
 
 **SDP.** The SDP is non-trickle: ICE gathering is complete before it is sent.
 
@@ -145,7 +151,7 @@ On WebRTC, lanes 0, 1 and 2 are the negotiated DataChannels with ids 0, 1 and 2 
 - `0` application data.
 - `1` REKEY: `u32(next) || KEM ek`.
 - `2` REKEY_ACK: `u32(next) || ct`.
-- `3` BYE.
+- `3` BYE. It never waits for a direct path as other frames may: before a path works it is relayed at once, and once more a second later, or a peer could keep someone who is gone.
 
 **Rekey.**
 1. The initiator sends REKEY every 5 minutes or 1000 messages.
@@ -167,6 +173,7 @@ ctrl: {"t":"name","name"} {"t":"verified"} {"t":"lock","locked"} {"t":"card","ca
 chat: {"t":"msg","id","ts","text","ttl"?} {"t":"del","id"}
       {"t":"file","id","ts","name","size","mime","sha256","ttl"?,"path"?} {"t":"file-get","id"} {"t":"file-end","id"} {"t":"file-cancel","id"}
       {"t":"file-drop-req","id"} {"t":"file-drop","id","hdr":b64u(32),"srv":[host…],"k":b64u(32)}
+      {"t":"shared","more":bool,"missing"?}                           (rooms, §10)
 file: 0x01 || id(16 ASCII) || u32(index) || ≤ 48 KiB of data          (lane 2, in order)
 ```
 
@@ -176,17 +183,20 @@ random private direct invitation, not the public invitation or session key.
 The two tabs listen on that private link while the conversation is active;
 a reloaded tab opens it through the ordinary fresh link handshake. The old
 session and private listener are discarded and a new capability is issued.
-Unknown controls remain ignorable by older clients. This does not resume
+Unknown messages, on either lane, are ignored: older clients rely on it. This does not resume
 the old ratchet or grant possession of the original public link any new
 rights.
 
 
 - `id` is 16 base64url characters.
 - `text` is at most 16,000 characters (Unicode code points: an emoji is one, or a few when it joins several). A longer text goes as several messages. The web app cuts at 16,000 UTF-16 units, because its earlier versions refused more.
-- `ttl` is in seconds (at most 30 days) and both sides delete the message when it runs out.
+- `ttl` is in seconds (at most 30 days) and both sides delete the message when it runs out. For a file it runs from when the user gave it, not from when it was read and hashed. When it runs out, the sender stops offering the file and sending it.
 - The receiver checks the SHA-256, then sends `file-end`.
+- **Every request that is not served is answered with `file-cancel`:** a file that is unknown, unreadable, withdrawn or out of time, one request too many at once, a sealed copy that cannot be made. So is a request already being served, when the file goes meanwhile.
+- **A receiver gives up** a download that nothing came of for 60 s, and one whose direct path is lost. It sends `file-cancel` itself, forgets what it had of the file, and lets the user ask again: a new attempt is a new `file-get`, and starts at chunk 0. A sender stops at that `file-cancel`. The receiver ignores chunks that come before chunk 0 of the new attempt: they are the end of the former one. A sender that serves several files at once may send them in any order between them, so a client may count the 60 s from the last chunk of any file of that peer.
+- An offer stands until the file is saved, retracted, or its sender leaves, whatever became of the attempts.
 - `path` places a file of a folder (`album/2024/a.jpg`): `/`-separated, no empty, `.` or `..` component, no backslash or control character, at most 1024 bytes. Receivers recreate the folders under their download folder, each name made safe, never through a symbolic link and never replacing a file.
-- Without a direct path (only the relays), the receiver sends `file-drop-req`. The sender seals the file as a drop with no stanza (§9) on blob servers, once per file, and answers `file-drop` with the header's address, the servers, and the file key `k`, which only ever travels inside the session. The receiver checks that the drop holds exactly the offered file (size and SHA-256), downloads it, and sends `file-end`. In a one-to-one conversation the receiver then deletes the copy; the sender deletes its copies when the conversation ends. A sender with no blob server answers `file-cancel`.
+- Without a direct path (only the relays), the receiver sends `file-drop-req`. The sender seals the file as a drop with no stanza (§9) on blob servers, once per file, and answers `file-drop` with the header's address, the servers, and the file key `k`, which only ever travels inside the session. The receiver checks that the drop holds exactly the offered file (size and SHA-256), downloads it, and sends `file-end`. In a one-to-one conversation the receiver then deletes the copy; the sender deletes its copies when the conversation ends. A sender with no blob server answers `file-cancel`, and so does the sender of a file shared under a room's id (§10). A file that is retracted or runs out of time is not handed over, even if its copy was being made, and the copy is deleted from the servers; a receiver that was fetching it keeps nothing. The sender says nothing while it seals and uploads, so the receiver's 60 s are extended by the time the file may take: one second per 128 KiB in the reference clients.
 
 ## 5. Identities, bundles, cards
 
@@ -383,23 +393,47 @@ KNOCK = u64(n) || HS1
 pow   = smallest u64 n such that H("hush/v1/pow" || room_id || u32(day) || H(HS1) || u64(n)) has ≥ 20 leading zero bits
 ```
 
-- The guest sends the same KNOCK body every 6 s, each time in a new envelope. Members accept the proof for today and yesterday, and forget a knock after 30 s of silence.
+- The guest sends the same KNOCK body every 6 s, each time in a new envelope. The 6 s run from when one really left: the first proof takes a while, and one made for a new day goes with the next knock. Members accept the proof for today and yesterday, and forget a knock after 30 s of silence.
 - Once in, the guest sends it 5 more times, for the members who missed it.
 - **Then it takes no HS2 any more** (within 12 s of the last one). This is a requirement, not an economy. By approval the psk derives from the id alone, so whoever recorded a KNOCK can answer it with a valid HS2, and becomes a member in that guest's eyes, though no member let them in. Until then the guest cannot tell such an answer from a member's: only the emojis can.
-- A member keeps at most 20 knocks waiting, and none when the room is locked or full. It looks for a known `H(HS1)` before it applies that limit, or a full list would let the guests on it expire while they still knock.
+- A member keeps at most 20 knocks waiting, and none when the room is locked or full. It looks for a known `H(HS1)` before it applies that limit, or a full list would let the guests on it expire while they still knock. When a new knock with a valid proof finds the list full, the user is told that some are not shown, once in a while (every 5 minutes in the reference clients) and not for each.
+- **Names.** A waiting knock is marked when its name (without regard to case) is that of a member, of the user, or of another waiting knock: both are then marked, since nothing tells which is the real one. The marks follow the list and the names as they change. An empty name is nobody's.
 - An HS1 sent alone (kind 1) is ignored in an approval room, and a KNOCK in a passphrase room.
+
+**Whose HS1 it is, and how old.** Both kinds of room. The channel is public, so anyone can record an HS1 and send it again. Its payload (§3) therefore says, under the handshake's authentication:
+
+```
+{"v":1, "name":…, "at":<the sender's clock, integer ms>, "tag":<the sender's own rendezvous tag, base64url without padding, 22 characters>}
+```
+
+- A member drops an HS1 or a KNOCK whose `tag` is missing or is not the `from` of its envelope, before it shows, remembers or answers anything.
+- In a passphrase room it also drops one whose `at` is missing, or more than 10 minutes from its own clock either way. A guest there who still waits, with no peer and no HS2 being answered, makes a new HS1 (hence a new `at`) once its present one is 5 minutes old. In an approval room a person looks at each request, and `at` is not checked.
+- **One HS1, one session.** While an HS1 is being answered, the same bytes start nothing else, under any tag. In a passphrase room a member remembers the hashes of those that led to a session for 20 minutes, longer than `at` lets them serve: at most 1024, the oldest go first, and apart from the 64 decisions below.
 
 **Admitting and refusing.** Any member may decide, and the decision holds for all. `hs1` is `H(HS1)`, so it is about this knock only.
 
 - **Admit:** the member sends `{"t":"admit","hs1"}` on its sessions (§4, lane 0), then answers HS2. The others answer HS2 to the same HS1, as in a group. An `admit` that arrives before its KNOCK is kept for 5 minutes. It holds for the first tag that sent the KNOCK.
-- **Newcomers are told.** When a session opens, a member sends on it the `admit` its own user decided in the last 5 minutes, spent or not: someone let in while the newcomer was on its way would otherwise knock at a member that knows nothing of it. It never passes on an `admit` it heard from another member, who tells the newcomer itself when their session opens. This is a requirement: a guest cannot yet tell a forged member from a real one (see above), so relaying would turn a forgery in its eyes into an admission to the room.
-- **An admission is spent once used.** After an HS1 led to a session, a member neither answers it nor asks about it again. The same holds for an HS1 in a passphrase room.
-- **Refuse:** the member sends `{"t":"refuse","hs1"}` on its sessions, and TAKEN to the guest. The others drop the knock. If the guest still knocks, it missed the TAKEN: the member who refused sends it again, at most every 5 s.
+- **Newcomers are told.** When a session opens, a member sends on it the `admit` its own user decided in the last 5 minutes, spent or not, counted from the decision and not from its use: someone let in while the newcomer was on its way would otherwise knock at a member that knows nothing of it. It never passes on an `admit` it heard from another member, who tells the newcomer itself when their session opens. This is a requirement: a guest cannot yet tell a forged member from a real one (see above), so relaying would turn a forgery in its eyes into an admission to the room.
+- **An admission is spent once used.** After an HS1 led to a session, a member neither answers it nor asks about it again, for 5 minutes from its use.
+- **Refuse:** the member sends `{"t":"refuse","hs1"}` on its sessions, and TAKEN to the guest. The others drop the knock. If the guest still knocks, it missed the TAKEN: the member who refused sends it again, at most every 5 s. A knock that is still sent keeps its refusal alive for 5 more minutes each time: nobody is asked about it again until it stops.
 - `admit` wins over `refuse`, whichever came first.
 - Anyone who guesses the id can forge a TAKEN: the guest ignores it once it has a peer, or while it answers an HS2.
-- A member remembers at most 64 decisions, for 5 minutes, and forgets the oldest first.
+- A member remembers at most 64 decisions, for 5 minutes, and forgets the oldest first. Using one does not make it newer.
+- **A lock is told by who set it.** In an approval room, a member tells a newcomer that the room is locked (`lock`, §4) only if its own user locked it and nobody unlocked it since. It applies a `lock` heard from another member, and never passes it on, for the reason given for `admit`: a stranger who answered a guest's knock could otherwise lock the real room through that guest. In a passphrase room, as in a group, whoever is in tells it.
 - **No HS2 leaves before the approval:** it carries the SDP offer, hence IP addresses.
 
-**Tie-break.** A guest who is in answers like any member, so two guests let in together answer each other's HS1, and each would wait for the other's HS3. When a guest receives an HS2 from a tag it is answering itself, the one with the smaller tag (compared as bytes) drops its own answer and takes the other's; the one with the larger tag ignores the HS2. An HS2 that was lost comes again with the next KNOCK.
+**Files shared under an id.** Whoever opens a room can share files under its id. They use the messages of §4, with two rules on the sender's side:
+
+- **Newcomers are offered them too.** The sender sends each shared `file` once per session, so never before the person was let in. It leaves out files that were retracted or whose timer ended, and sends what remains of the timer as `ttl`. Other files and messages sent in the room are never repeated to newcomers.
+- **No copy is stored.** The sender answers `file-drop-req` for these files with `file-cancel`: they only travel over a direct path. They are gone when the sender leaves.
+- **The end is said.** A receiver cannot tell the end of a folder from a slow sender. A member who shares files sends `{"t":"shared","more":true}` (§4, lane 1) on a session as soon as it has files to offer there or still reads some, before the first offer, and `{"t":"shared","more":false}` once each of them was offered on that session. Files that could not be read are left out: the sender's own user is told, and the message with `"more":false` says how many in `missing`, an integer from 1 to 4096. It counts all the files shared under the id so far, so a later number replaces the former one, and it is omitted when it would be 0. An invalid `missing` is ignored, not the message. If more are shared later, the same goes again, for them. A member who shares nothing sends neither. Clients that have no use for it ignore it; `hush receive` leaves when everyone whose files it takes said `false` and those files arrived, and counts the missing ones as files that did not.
+
+**Silent members.** Nothing acknowledges a session frame, so a member who lost its network, or whose device sleeps, looks like one who has nothing to say. In a room only:
+
+- **Keeping oneself heard.** A client that has no direct path to a peer, and sent it nothing for 60 s, sends it `{"t":"name","name"}` again, whether or not it hears from that peer itself.
+- **Away.** A peer is away when it has no direct path and nothing authentic came from it for 3 minutes. That time runs from its last frame, or from the end of its last direct path if that came later. The next frame ends it.
+- **Making room.** Someone away stays a member: a phone that wakes up is still in. But when all 16 places are taken and a handshake ends with someone who was let in (or has the passphrase), the member ends with whoever has been silent the longest among those away, with a BYE, and takes the newcomer. A knock alone never does that. A room whose places are all taken is therefore full, for the rules above, only when nobody is away.
+
+**Tie-break.** A guest who is in answers like any member, so two guests let in together answer each other's HS1, and each would wait for the other's HS3. When a guest receives an HS2 from a tag it is answering itself, the one with the smaller tag (compared as bytes) drops its own answer and takes the other's; the one with the larger tag ignores the HS2. It makes no difference whether its own HS2 was already sent or still being prepared, and in the second case the offer that comes late starts nothing. The HS2 must open before anything is dropped: one that does not is ignored. An HS2 that was lost comes again with the next KNOCK.
 
 The name in a knock's HS1 is whatever the guest typed, and whoever guesses the id can answer as the room: only the emojis (§3) tell who is on the other side.
