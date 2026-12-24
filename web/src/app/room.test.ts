@@ -216,6 +216,23 @@ class Stranger {
 /** Long enough for whatever was sent to be handled. */
 const settle = () => pause(120);
 
+/** Every request this member was asked about, once each time it came up. */
+function askedOf(m: Member): string[] {
+  const asked: string[] = [];
+  let shown = new Set<string>();
+  m.room.knocks.subscribe((knocks) => {
+    for (const k of knocks) if (!shown.has(k.digest)) asked.push(k.name);
+    shown = new Set(knocks.map((k) => k.digest));
+  });
+  return asked;
+}
+
+const verdictOf = (m: Member, digest: string) =>
+  (m.room as unknown as { decisions: Map<string, { verdict: string }> }).decisions.get(digest)
+    ?.verdict;
+const answeredBy = (s: Stranger, guest: Uint8Array, m: Member) =>
+  s.kinds(Kind.HS2, guest).some((e) => equalBytes(e.from, m.rdv.tag));
+
 describe("entering by approval", () => {
   test("any member lets someone in, and that holds for all", async () => {
     const alice = person("Alice", "creator");
@@ -298,6 +315,7 @@ describe("entering by approval", () => {
     const alice = person("Alice", "creator");
     const bob = person("Bob", "joiner");
     const carol = person("Carol", "joiner");
+    const asked = askedOf(alice);
     await until(() => names(alice).length === 2, "both knocks");
     answer(alice, "accept", "Bob");
     answer(alice, "accept", "Carol");
@@ -312,6 +330,41 @@ describe("entering by approval", () => {
     expect(peers(bob)).toEqual(["Alice", "Carol"]);
     expect(peers(carol)).toEqual(["Alice", "Bob"]);
     expect([...names(bob), ...names(carol)]).toEqual([]);
+    expect(asked.sort()).toEqual(["Bob", "Carol"]);
+  });
+
+  test("a newcomer is told who we let in, even once they are in", async () => {
+    const alice = person("Alice", "creator");
+    const stranger = new Stranger();
+    const bob = await letIn(alice, "Bob");
+    bob.deaf = true;
+    const carol = await letIn(alice, "Carol");
+    await settle();
+    bob.resend();
+    await until(() => answeredBy(stranger, bob.rdv.tag, carol), "Carol answers Bob");
+    expect(names(carol)).toEqual([]);
+  });
+
+  test("a newcomer is not told what another member decided, against us or not", async () => {
+    const alice = person("Alice", "creator");
+    const bob = await letIn(alice, "Bob");
+    const stranger = new Stranger();
+    const guest = stranger.request("Dave");
+    guest.knock();
+    await until(() => names(alice).length === 1, "the knock");
+    answer(alice, "refuse", "Dave");
+    const admit = encodeJson({ t: "admit", hs1: guest.digest });
+    await bob.room.peers.value[0]?.send(Lane.CTRL, admit);
+    await until(() => verdictOf(alice, guest.digest) === "admit", "Bob's word wins");
+    guest.knock();
+    await until(() => answeredBy(stranger, guest.tag, alice), "Alice answers");
+    bob.room.end();
+    await until(() => peers(alice).length === 0, "Bob left");
+    const carol = await letIn(alice, "Carol");
+    await settle();
+    guest.knock();
+    await until(() => names(carol).includes("Dave"), "Carol is asked");
+    expect(answeredBy(stranger, guest.tag, carol)).toBe(false);
   });
 
   test("a lost answer is sent again without asking anyone", async () => {
@@ -387,6 +440,58 @@ describe("entering by approval", () => {
     await settle();
     expect(peers(bob)).toEqual(["Alice"]);
     expect(connections).toBe(before);
+  });
+});
+
+/**
+ * The psk of an approval room is public: Eve, who guessed the id, answers Bob's knock before anyone
+ * in the room does. Bob takes her for a member; that must stay his mistake alone.
+ */
+describe("a forged member", () => {
+  async function forge() {
+    const [alice, eve] = [person("Alice", "creator"), person("Eve", "creator")];
+    const bob = person("Bob", "joiner");
+    await until(() => names(alice).length === 1 && names(eve).length === 1, "Bob knocks");
+    answer(eve, "accept", "Bob");
+    await until(() => peers(bob).length === 1 && peers(eve).length === 1, "Bob takes Eve's answer");
+    return { alice, eve, bob, stranger: new Stranger() };
+  }
+
+  test("lets nobody into the room through the guest it fooled", async () => {
+    const { alice, eve, bob, stranger } = await forge();
+    const guest = stranger.request("Mallory");
+    const admit = encodeJson({ t: "admit", hs1: guest.digest });
+    await eve.room.peers.value[0]?.send(Lane.CTRL, admit);
+    await until(() => verdictOf(bob, guest.digest) === "admit", "Bob believes Eve");
+    answer(alice, "accept", "Bob");
+    await until(() => peers(bob).length === 2 && peers(alice).length === 1, "Bob is in");
+    await settle();
+    guest.knock();
+    await until(() => answeredBy(stranger, guest.tag, bob), "Bob answers Mallory");
+    await until(() => names(alice).length === 1, "Alice is asked");
+    guest.knock();
+    await settle();
+    expect(names(alice)).toEqual(["Mallory"]);
+    expect(answeredBy(stranger, guest.tag, alice)).toBe(false);
+    expect(peers(alice)).toEqual(["Bob"]);
+  });
+
+  test("nor someone already connected to that guest", async () => {
+    const { alice, eve, bob, stranger } = await forge();
+    const mallory = person("Mallory", "joiner");
+    await until(() => names(eve).length === 1 && names(alice).length === 2, "the knock");
+    const digest = answer(eve, "accept", "Mallory");
+    await until(() => peers(mallory).length === 2, "Mallory is in with Bob and Eve");
+    await until(() => verdictOf(bob, digest) === "entered", "Bob let Mallory in on Eve's word");
+    answer(alice, "accept", "Bob");
+    await until(() => peers(bob).length === 3 && peers(alice).length === 1, "Bob is in");
+    await settle();
+    mallory.resend();
+    await settle();
+    expect(names(alice)).toEqual(["Mallory"]);
+    expect(answeredBy(stranger, mallory.rdv.tag, alice)).toBe(false);
+    expect(peers(alice)).toEqual(["Bob"]);
+    expect(peers(mallory)).toEqual(["Bob", "Eve"]);
   });
 });
 

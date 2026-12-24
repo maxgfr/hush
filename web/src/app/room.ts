@@ -61,6 +61,8 @@ interface WaitingKnock extends Knock {
 interface Decision {
   /** `entered`: admitted and connected since, so this HS1 is spent. */
   verdict: "admit" | "refuse" | "entered";
+  /** Our own user decided it. Only those are told to newcomers (see `addPeer`). */
+  ours: boolean;
   until: number;
   /** The tag it holds for, once its knock came. */
   tag?: Uint8Array;
@@ -292,7 +294,7 @@ export class RoomConversation extends Conversation {
   accept(digest: string): void {
     const knock = this.takeKnock(digest);
     if (!knock) return;
-    this.decide(digest, { verdict: "admit", tag: knock.hs1.from });
+    this.decide(digest, { verdict: "admit", ours: true, tag: knock.hs1.from });
     this.tell(this.live(), "admit", digest);
     this.notice(t("letIn", { name: knock.name || t("guest") }));
     void this.onHs1(knock.hs1, toHex(knock.hs1.from));
@@ -302,7 +304,11 @@ export class RoomConversation extends Conversation {
   refuse(digest: string): void {
     const knock = this.takeKnock(digest);
     if (!knock) return;
-    const decision = this.decide(digest, { verdict: "refuse", tag: knock.hs1.from });
+    const decision = this.decide(digest, {
+      verdict: "refuse",
+      ours: true,
+      tag: knock.hs1.from,
+    });
     this.tell(this.live(), "refuse", digest);
     this.notice(t("turnedAway", { name: knock.name || t("guest") }));
     this.sendTaken(decision);
@@ -316,7 +322,7 @@ export class RoomConversation extends Conversation {
     const knock = this.takeKnock(digest);
     const tag = knock?.hs1.from ?? known?.tag;
     const by = peer.name.value || t("someone");
-    this.decide(digest, { verdict, by, ...(tag ? { tag } : {}) });
+    this.decide(digest, { verdict, ours: false, by, ...(tag ? { tag } : {}) });
     if (!knock) return;
     const name = knock.name || t("guest");
     this.notice(t(verdict === "admit" ? "letInBy" : "turnedAwayBy", { by, name }));
@@ -390,8 +396,10 @@ export class RoomConversation extends Conversation {
     const hs1 = this.awaitingHs3.get(from)?.hs1;
     await super.onHs3(env, from);
     // The same HS1 opens nothing more: its guest sends it a few times once in, and anyone can.
-    if (hs1 && this.hasPeer(env.from))
-      this.decide(digestOf(hs1), { verdict: "entered", tag: env.from });
+    if (!hs1 || !this.hasPeer(env.from)) return;
+    const digest = digestOf(hs1);
+    const ours = this.decision(digest)?.ours ?? false;
+    this.decide(digest, { verdict: "entered", ours, tag: env.from });
   }
 
   protected override addPeer(
@@ -404,10 +412,12 @@ export class RoomConversation extends Conversation {
     if (!peer) return null;
     this.entered = true;
     if (this.closed) this.dropKnocks();
-    // Who came in while this one did: it may not have been there to be told.
+    // Who we let in while this one came: it may not have been there to be told. What another member
+    // decided is theirs to tell: until we settle, one of them may be a stranger who answered our
+    // knock, and passing its word on would let in someone that nobody in the room accepted.
     if (this.entry === "approval")
       for (const [digest, d] of this.decisions)
-        if (d.verdict !== "refuse") this.tell([peer], "admit", digest);
+        if (d.ours && d.verdict !== "refuse") this.tell([peer], "admit", digest);
     return peer;
   }
 
