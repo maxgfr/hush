@@ -32,6 +32,7 @@ pub mod lookup;
 pub mod noise;
 pub mod pad;
 pub mod pow;
+pub mod room;
 pub mod sas;
 pub mod session;
 pub mod stream;

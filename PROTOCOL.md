@@ -32,6 +32,7 @@ expiry  minutes since the Unix epoch, base 36, no leading zero
 .p      the link needs a passphrase
 
 https://hush.maxgfr.fr/#3.r.h<b64u(header)>.s<servers>      a drop sealed to identities: no secret
+https://hush.maxgfr.fr/#3.n.<id>[.p]                        a named room: a chosen id, no secret (§10)
 ```
 
 Only what follows `#` is the link: the address in front of it is no input of any key, and a client reads the fragment whatever comes before it. Links made before the site had its own domain start with `https://maxgfr.github.io/hush/#` and stay valid.
@@ -64,12 +65,13 @@ inner    = ts_ms(u64) || from(16) || to(16, all zero = everyone) || kind(1) || b
 |---|---|---|
 | 1, 2, 3 | HS1, HS2, HS3 | link handshake messages (§3) |
 | 4 | SESSION | a session frame relayed when no direct path exists (§4) |
-| 5 | TAKEN | empty: "this one-to-one link is already used" |
-| 6 | HERE | contact presence: the sender's identifier hash |
+| 5 | TAKEN | empty: "this one-to-one link is already used"; in a room, "you were refused" (§10) |
+| 6 | HERE | contact presence: the sender's identifier hash; in a room, how it is entered (§10) |
 | 7, 8, 9 | C1, C2, C3 | contact handshake messages (§6) |
-| 10 | LOOKUP | empty: "who owns this identifier?" |
+| 10 | LOOKUP | empty: "who owns this identifier?"; in a room, "is someone there?" (§10) |
 | 11 | BUNDLE | the owner's signed bundle (§5) |
 | 12 | REQUEST | `requester_id_hash(32) ‖ pow_nonce(u64) ‖ C1` |
+| 13 | KNOCK | `pow_nonce(u64) ‖ HS1`: asking to enter a room (§10) |
 
 **Transports.** These carry `b64u(envelope)` and never look inside:
 - **Nostr:** ephemeral events of kind 21918, tagged `["t", hex(topic)]` and signed with a throwaway secp256k1 key.
@@ -116,6 +118,7 @@ The payloads are UTF-8 JSON:
 **Who answers.**
 - **One-to-one link:** C answers the first HS1 only. Later HS1s get TAKEN.
 - **Group link:** every member answers a new HS1, which forms a full mesh. Once locked, members stop answering.
+- **Room:** with a passphrase, as a group link. By approval, only once a member accepts (§10).
 
 ## 4. Session
 
@@ -160,6 +163,7 @@ On WebRTC, lanes 0, 1 and 2 are the negotiated DataChannels with ids 0, 1 and 2 
 
 ```
 ctrl: {"t":"name","name"} {"t":"verified"} {"t":"lock","locked"} {"t":"card","card":b64u} {"t":"resume","fragment":string}
+      {"t":"admit","hs1":b64u(32)} {"t":"refuse","hs1":b64u(32)}      (rooms, §10)
 chat: {"t":"msg","id","ts","text","ttl"?} {"t":"del","id"}
       {"t":"file","id","ts","name","size","mime","sha256","ttl"?,"path"?} {"t":"file-get","id"} {"t":"file-end","id"} {"t":"file-cancel","id"}
       {"t":"file-drop-req","id"} {"t":"file-drop","id","hdr":b64u(32),"srv":[host…],"k":b64u(32)}
@@ -340,3 +344,51 @@ manifest = u64(created_ms) || u64(expires_ms) || u8(once) || delete_key(32)
 **Storing.** A sender seals the stream once to learn every segment's address and builds the header, which it uploads first (to 2 servers, the ones the link then names). It seals again while uploading, and checks each segment against its address before it leaves: a file that changed in between would reuse a nonce on other bytes. Uploads and deletions carry `Authorization: Nostr base64(event)`, a kind 24242 event signed by `delete_key` with tags `["t", "upload" | "delete"]`, `["x", hex(H(blob))]` and `["expiration", …]`. Receivers check every blob's SHA-256 and every file's.
 
 **Defaults.** `nostr.download`, `blossom.yakihonne.com` and `files.sovbit.host` took anonymous uploads of opaque blobs, served them with CORS and honored deletions when this was written (October 2026). Each client lets you change them.
+
+## 10. Rooms
+
+A room is a group (§3, full mesh, at most 16 people) under an id its creator chooses, short enough to be dictated or typed. Such an id can be guessed, so it is no secret: it only leads to the room. Entering takes a passphrase, or the approval of a member.
+
+```
+https://hush.maxgfr.fr/#3.n.<id>[.p]
+id      4 to 32 characters: groups of a-z 0-9 separated by single `-`, not starting with `hush1`
+.p      entered with a passphrase; by approval otherwise
+```
+
+An id is trimmed and lowercased (ASCII) when it is typed. In a link it is already in that form, or the link is refused. A room has no expiry: it is open as long as someone is in it. Nobody owns an id, and the same id and passphrase open the same room again.
+
+**Keys.** Only the root differs from a link's; `topic_d`, `env_key` and `room_id` derive from it as in §1, with the same labels.
+
+```
+N    = Argon2id(id, salt = H("hush/v1/room/name")[..16], m = 64 MiB, t = 3, p = 1)
+root = Extract("hush/v1/room", N)
+psk  = Expand(root, "hush/v1/link/psk", 32)                                                    by approval
+psk  = Expand(Extract(root, Argon2id(P, salt = H("hush/v1/room/pass" || N)[..16], m = 64 MiB, t = 3, p = 1)), "hush/v1/link/psk", 32)
+```
+
+The handshake is that of §3, with `mode = "n"` and `expiry = 0` in the prologue. The topic does not depend on how the room is entered: a passphrase room and an approval room of one id meet on the same channel, but neither's HS1 opens in the other. A client creates a passphrase room only with a passphrase of at least 12 characters (after NFKC); it does not check this when joining.
+
+**The channel is public** to whoever guesses the id. A full replay guard (§2) therefore forgets its oldest nonces there instead of refusing new envelopes, and nothing on the channel proves membership.
+
+**Presence.** LOOKUP asks whether someone is there. Members answer HERE, at most once per second, with one byte: `0` = passphrase, `1` = approval. A client that only has the id learns from it whether to ask for a passphrase (a link already says it, and wins), and a creator that the id is already open.
+
+**Knocking** (approval rooms). The guest sends KNOCK to everyone:
+
+```
+KNOCK = u64(n) || HS1
+pow   = smallest u64 n such that H("hush/v1/pow" || room_id || u32(day) || H(HS1) || u64(n)) has ≥ 20 leading zero bits
+```
+
+- The guest sends the same KNOCK body every 6 s, each time in a new envelope. Members accept the proof for today and yesterday, and forget a knock after 30 s of silence.
+- Once in, the guest sends it 5 more times, for the members who missed it.
+- A member keeps at most 20 knocks waiting, and none when the room is locked or full.
+- An HS1 sent alone (kind 1) is ignored in an approval room, and a KNOCK in a passphrase room.
+
+**Admitting and refusing.** Any member may decide, and the decision holds for all. `hs1` is `H(HS1)`, so it is about this knock only.
+
+- **Admit:** the member sends `{"t":"admit","hs1"}` on its sessions (§4, lane 0), then answers HS2. The others answer HS2 to the same HS1, as in a group. An `admit` that arrives before its KNOCK is kept for 5 minutes.
+- **Refuse:** the member sends `{"t":"refuse","hs1"}` on its sessions, and TAKEN to the guest. The others drop the knock.
+- `admit` wins over `refuse`. Anyone who guesses the id can forge a TAKEN: the guest ignores it once it has a peer.
+- **No HS2 leaves before the approval:** it carries the SDP offer, hence IP addresses.
+
+The name in a knock's HS1 is whatever the guest typed, and whoever guesses the id can answer as the room: only the emojis (§3) tell who is on the other side.

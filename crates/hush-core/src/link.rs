@@ -42,6 +42,8 @@ pub enum Mode {
     /// A file drop: the sender serves the files peer to peer to the first person who opens it,
     /// and a sealed copy may wait on blob servers (see `drop`). One-to-one, like `Direct`.
     Drop,
+    /// A named room: its id is chosen, not random, so it is no [`Link`] (see [`crate::room`]).
+    Room,
 }
 
 impl Mode {
@@ -51,9 +53,11 @@ impl Mode {
             Mode::Direct => 's',
             Mode::Group => 'g',
             Mode::Drop => 'd',
+            Mode::Room => 'n',
         }
     }
 
+    /// The mode of a [`Link`]: `n` is refused, a room has no secret to parse.
     fn from_code(c: &str) -> Result<Self> {
         match c {
             "s" => Ok(Mode::Direct),
@@ -125,7 +129,11 @@ fn parse_base36(s: &str) -> Result<u64> {
 
 impl Link {
     /// A fresh link valid for `ttl_min` minutes.
+    ///
+    /// # Panics
+    /// With [`Mode::Room`]: a room has an id instead of a secret, see [`crate::room::Room::new`].
     pub fn generate<R: Rng + ?Sized>(mode: Mode, now_ms: u64, ttl_min: u64, passphrase: bool, rng: &mut R) -> Self {
+        assert!(mode != Mode::Room, "a room is made with Room::new");
         Self {
             mode,
             secret: Zeroizing::new(crate::random(rng)),
@@ -222,25 +230,17 @@ impl Link {
     /// See [`Link::keys`].
     pub fn keys_with(&self, passphrase: Option<&str>, params: KdfParams) -> Result<LinkKeys> {
         let root = Zeroizing::new(extract(b"hush/v1/link", &*self.secret));
-        let psk = match (self.passphrase, passphrase) {
-            (false, None) => expand32(&root, b"hush/v1/link/psk", &[]),
-            (true, Some(pass)) => {
-                let normalized = crate::vault::normalize(pass);
-                let salt = sha256(&[b"hush/v1/link/pass", &*self.secret]);
-                let stretched = argon2id(normalized.as_bytes(), &salt[..16], params)?;
-                let mixed = Zeroizing::new(extract(&*root, &*stretched));
-                expand32(&mixed, b"hush/v1/link/psk", &[])
-            }
+        let stretched = match (self.passphrase, passphrase) {
+            (false, None) => None,
+            (true, Some(pass)) => Some(stretch(pass, b"hush/v1/link/pass", &self.secret, params)?),
             _ => return Err(Error::InvalidParameter),
         };
-        Ok(LinkKeys {
-            env_key: Zeroizing::new(expand32(&root, b"hush/v1/link/env", &[])),
-            room_id: expand16(&root, b"hush/v1/link/room", &[]),
-            psk: Zeroizing::new(psk),
-            mode: self.mode,
-            expires_min: self.expires_min,
+        Ok(LinkKeys::from_root(
             root,
-        })
+            stretched.as_deref(),
+            self.mode,
+            self.expires_min,
+        ))
     }
 }
 
@@ -263,9 +263,7 @@ impl Link {
         match (self.passphrase, passphrase) {
             (false, None) => Ok(root),
             (true, Some(pass)) => {
-                let normalized = crate::vault::normalize(pass);
-                let salt = sha256(&[b"hush/v1/link/pass", &*self.secret]);
-                let stretched = argon2id(normalized.as_bytes(), &salt[..16], params)?;
+                let stretched = stretch(pass, b"hush/v1/link/pass", &self.secret, params)?;
                 Ok(Zeroizing::new(extract(&*root, &*stretched)))
             }
             _ => Err(Error::InvalidParameter),
@@ -355,7 +353,29 @@ impl Locator {
     }
 }
 
-/// Keys derived from a link.
+/// `Argon2id(NFKC(passphrase), H(label || secret)[..16])`: a passphrase, stretched for one link or room.
+pub(crate) fn stretch(
+    passphrase: &str,
+    label: &[u8],
+    secret: &[u8; 32],
+    params: KdfParams,
+) -> Result<Zeroizing<[u8; 32]>> {
+    let normalized = crate::vault::normalize(passphrase);
+    let salt = sha256(&[label, secret]);
+    argon2id(normalized.as_bytes(), &salt[..16], params)
+}
+
+/// The rendezvous topic of a root for a UTC day.
+pub(crate) fn topic(root: &[u8; 32], day: u32) -> [u8; 32] {
+    expand32(root, b"hush/v1/link/topic", &[&day.to_be_bytes()])
+}
+
+/// The key sealing the envelopes of a root.
+pub(crate) fn env_key(root: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(expand32(root, b"hush/v1/link/env", &[]))
+}
+
+/// Keys derived from a link, or from a room ([`crate::room::RoomRoot::keys`]).
 #[derive(Clone)]
 pub struct LinkKeys {
     root: Zeroizing<[u8; 32]>,
@@ -367,10 +387,28 @@ pub struct LinkKeys {
 }
 
 impl LinkKeys {
+    /// Everything a root gives, with the stretched passphrase (see [`stretch`]) mixed into the psk.
+    pub(crate) fn from_root(
+        root: Zeroizing<[u8; 32]>,
+        stretched: Option<&[u8; 32]>,
+        mode: Mode,
+        expires_min: u64,
+    ) -> Self {
+        let psk_root = stretched.map_or_else(|| root.clone(), |s| Zeroizing::new(extract(&*root, s)));
+        Self {
+            env_key: env_key(&root),
+            room_id: expand16(&root, b"hush/v1/link/room", &[]),
+            psk: Zeroizing::new(expand32(&psk_root, b"hush/v1/link/psk", &[])),
+            mode,
+            expires_min,
+            root,
+        }
+    }
+
     /// The rendezvous topic for a UTC day.
     #[must_use]
     pub fn topic(&self, day: u32) -> [u8; 32] {
-        expand32(&self.root, b"hush/v1/link/topic", &[&day.to_be_bytes()])
+        topic(&self.root, day)
     }
 
     /// The handshake prologue: binds the mode, room and expiry, so none can be altered in transit.
@@ -423,6 +461,10 @@ mod tests {
             "3.s.short.1",
             "3.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1.q",
             "3.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.01",
+            // Mode `n` is a room's: never a link, even shaped like one.
+            "3.n.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1",
+            "3.n.max-team",
+            "3.n.max-team.p",
         ] {
             assert!(Link::parse(bad).is_err(), "{bad}");
         }
@@ -434,6 +476,12 @@ mod tests {
             Link::parse("https://hush.maxgfr.fr/#2.s.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.1").err(),
             Some(Error::Outdated)
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "Room::new")]
+    fn a_room_is_not_generated() {
+        let _ = Link::generate(Mode::Room, 0, 60, false, &mut crate::test_rng::rng());
     }
 
     #[test]

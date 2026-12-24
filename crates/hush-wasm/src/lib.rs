@@ -11,6 +11,7 @@ use hush_core::envelope::{self, Envelope, PeerTag, ReplayGuard};
 use hush_core::handshake::{self as hs, ContactParams, Established};
 use hush_core::identity::Identity as CoreIdentity;
 use hush_core::link::{Link, LinkKeys, Locator, Mode};
+use hush_core::room::{self, Room};
 use hush_core::vault::KdfParams;
 use hush_core::{Error, backup, bundle, contact, id, lookup, pow, sas, session, vault};
 use js_sys::{Array, Object, Reflect, Uint8Array};
@@ -79,16 +80,25 @@ pub fn link_new(group: bool, ttl_min: u32, passphrase: bool, now: f64) -> String
     Link::generate(mode, now_ms(now), u64::from(ttl_min), passphrase, &mut rng()).fragment()
 }
 
-/// `{ mode: "direct" | "group" | "drop", expiresMs, passphrase, fragment, locator? }`, without
-/// deriving keys.
+/// `{ mode: "direct" | "group" | "drop" | "room", expiresMs, passphrase, fragment, locator?, room? }`,
+/// without deriving keys. `room` is a room's id; a room never expires (`expiresMs` is `Infinity`).
 #[wasm_bindgen(js_name = linkInfo)]
 pub fn link_info(input: &str) -> Result<Object, JsError> {
-    let link = Link::parse(input).map_err(err)?;
     let o = Object::new();
+    if let Ok(room) = Room::parse(input) {
+        set(&o, "mode", "room");
+        set(&o, "expiresMs", f64::INFINITY);
+        set(&o, "passphrase", room.passphrase());
+        set(&o, "fragment", room.fragment());
+        set(&o, "room", room.id());
+        return Ok(o);
+    }
+    let link = Link::parse(input).map_err(err)?;
     let mode = match link.mode {
         Mode::Group => "group",
         Mode::Direct => "direct",
         Mode::Drop => "drop",
+        Mode::Room => "room",
     };
     set(&o, "mode", mode);
     set(&o, "expiresMs", (link.expires_min * 60_000) as f64);
@@ -145,34 +155,124 @@ pub fn sealed_info(input: &str) -> Result<Object, JsError> {
     Ok(locator_object(&Locator::parse_sealed(input).map_err(err)?))
 }
 
-/// Keys derived from a link (slow with a passphrase: Argon2id, 64 MiB).
+/// The fragment (without `#`) of the room named `id`, as typed: case and surrounding spaces are
+/// ignored. Throws `Malformed` for an id that cannot name a room.
+#[wasm_bindgen(js_name = roomFragment)]
+pub fn room_fragment(id: &str, passphrase: bool) -> Result<String, JsError> {
+    Ok(Room::new(id, passphrase).map_err(err)?.fragment())
+}
+
+/// Whether a passphrase (already NFKC-normalized) is long enough to create a room with.
+#[wasm_bindgen(js_name = roomCheckPassphrase)]
+pub fn room_check_passphrase(passphrase: &str) -> bool {
+    room::check_passphrase(passphrase).is_ok()
+}
+
+/// What a room's id gives (slow: Argon2id, 64 MiB): the channel to ask whether the room is open,
+/// then its secrets, without paying for the id twice.
+#[wasm_bindgen]
+pub struct RoomRoot {
+    id: String,
+    inner: room::RoomRoot,
+}
+
+#[wasm_bindgen]
+impl RoomRoot {
+    /// From an id as typed (see `roomFragment`), not a link.
+    #[wasm_bindgen(constructor)]
+    pub fn new(id: &str) -> Result<RoomRoot, JsError> {
+        // How the room is entered is chosen in `secrets`.
+        let room = Room::new(id, false).map_err(err)?;
+        Ok(Self {
+            id: room.id().to_string(),
+            inner: room.root().map_err(err)?,
+        })
+    }
+
+    /// The room's channel, the same as that of its `LinkSecrets` (each has its own replay guard).
+    pub fn channel(&self) -> Channel {
+        let root = self.inner.clone();
+        Channel::public(*root.env_key(), Box::new(move |d| root.topic(d)))
+    }
+
+    /// The room's secrets: entered with this passphrase (slow: Argon2id again), or by approval
+    /// without one. Can be called again, for another passphrase.
+    pub fn secrets(&self, passphrase: Option<String>) -> Result<LinkSecrets, JsError> {
+        let mut root = self.inner.clone();
+        root.set_passphrase(passphrase.is_some());
+        Ok(LinkSecrets {
+            keys: root.keys(passphrase.as_deref()).map_err(err)?,
+            room: Some(self.id.clone()),
+        })
+    }
+}
+
+/// Keys derived from a link (slow with a passphrase: Argon2id, 64 MiB) or a room (always slow).
 #[wasm_bindgen]
 pub struct LinkSecrets {
     keys: LinkKeys,
+    room: Option<String>,
 }
 
 #[wasm_bindgen]
 impl LinkSecrets {
     #[wasm_bindgen(constructor)]
     pub fn new(input: &str, passphrase: Option<String>) -> Result<LinkSecrets, JsError> {
+        if let Ok(room) = Room::parse(input) {
+            // Checked before the first Argon2id, not after.
+            if room.passphrase() != passphrase.is_some() {
+                return Err(err(Error::InvalidParameter));
+            }
+            let root = room.root().map_err(err)?;
+            return Ok(Self {
+                keys: root.keys(passphrase.as_deref()).map_err(err)?,
+                room: Some(room.id().to_string()),
+            });
+        }
         let link = Link::parse(input).map_err(err)?;
         let keys = link.keys(passphrase.as_deref()).map_err(err)?;
-        Ok(Self { keys })
+        Ok(Self { keys, room: None })
     }
 
+    /// Whether more than two people may meet there: a group link or a room.
     #[wasm_bindgen(getter)]
     pub fn group(&self) -> bool {
-        self.keys.mode == Mode::Group
+        matches!(self.keys.mode, Mode::Group | Mode::Room)
     }
 
+    /// The room's id, `undefined` for a link.
+    #[wasm_bindgen(getter)]
+    pub fn room(&self) -> Option<String> {
+        self.room.clone()
+    }
+
+    /// `Infinity` for a room.
     #[wasm_bindgen(getter, js_name = expiresMs)]
     pub fn expires_ms(&self) -> f64 {
+        if self.keys.mode == Mode::Room {
+            return f64::INFINITY;
+        }
         (self.keys.expires_min * 60_000) as f64
     }
 
     pub fn channel(&self) -> Channel {
         let keys = self.keys.clone();
-        Channel::new(*self.keys.env_key, Box::new(move |d| keys.topic(d)))
+        let topic = Box::new(move |d| keys.topic(d));
+        if self.keys.mode == Mode::Room {
+            Channel::public(*self.keys.env_key, topic)
+        } else {
+            Channel::new(*self.keys.env_key, topic)
+        }
+    }
+
+    /// The proof-of-work challenge of a `KNOCK` carrying `hs1` on `day` (for `powSolve` and
+    /// `powCheck`). Throws `BadState` for a link: only a room is knocked at.
+    #[wasm_bindgen(js_name = knockChallenge)]
+    pub fn knock_challenge(&self, day: u32, hs1: &[u8]) -> Result<Vec<u8>, JsError> {
+        if self.keys.mode != Mode::Room {
+            return Err(err(Error::BadState));
+        }
+        Ok(room::knock_challenge(&self.keys.room_id, day, hs1))
     }
 
     /// Joiner: `{ state: LinkJoiner, hs1 }`.
@@ -303,6 +403,16 @@ impl Channel {
             key,
             topic,
             guard: ReplayGuard::default(),
+        }
+    }
+
+    /// A channel anyone can seal on (a room's key derives from its id, which can be guessed): a
+    /// flood of envelopes cannot shut it, at the cost of replays once it is full.
+    fn public(key: [u8; 32], topic: Box<dyn Fn(u32) -> [u8; 32]>) -> Self {
+        Self {
+            key,
+            topic,
+            guard: ReplayGuard::lossy(16_384),
         }
     }
 }

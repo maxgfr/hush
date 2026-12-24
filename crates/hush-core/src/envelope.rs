@@ -32,19 +32,23 @@ pub mod kind {
     pub const HS3: u8 = 3;
     /// A session frame relayed over signaling (reconnection offers, relay fallback).
     pub const SESSION: u8 = 4;
-    /// "Link already taken" notice from a direct link's creator.
+    /// "Link already taken" notice from a direct link's creator; in a room, "a member refused you".
     pub const TAKEN: u8 = 5;
-    /// Presence beacon on a contact topic.
+    /// Presence beacon on a contact topic. On a room's channel, a member's answer to `LOOKUP`: one
+    /// byte says how the room is entered, 0 = passphrase, 1 = approval (see [`crate::room`]).
     pub const HERE: u8 = 6;
     /// Contact handshake messages.
     pub const C1: u8 = 7;
     pub const C2: u8 = 8;
     pub const C3: u8 = 9;
-    /// Identifier lookup: request for a bundle, and the answer.
+    /// Identifier lookup: request for a bundle, and the answer. On a room's channel, `LOOKUP`
+    /// (empty too) asks whether someone is there; members answer `HERE`.
     pub const LOOKUP: u8 = 10;
     pub const BUNDLE: u8 = 11;
     /// A contact request to an identifier.
     pub const REQUEST: u8 = 12;
+    /// Asking to enter a room by approval: `pow_nonce(u64) || HS1` (see [`crate::room::knock`]).
+    pub const KNOCK: u8 = 13;
 }
 
 /// The decrypted content of an envelope.
