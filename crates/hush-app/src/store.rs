@@ -119,6 +119,14 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Both histories, each message once, in the order they were sent.
+fn merge_history(mut mine: Vec<HistoryEntry>, theirs: &[HistoryEntry]) -> Vec<HistoryEntry> {
+    let seen: std::collections::HashSet<String> = mine.iter().map(|e| e.id.clone()).collect();
+    mine.extend(theirs.iter().filter(|e| !seen.contains(&e.id)).cloned());
+    mine.sort_by_key(|e| e.ts);
+    mine.split_off(mine.len().saturating_sub(MAX_HISTORY))
+}
+
 impl Store {
     /// A store kept under `dir`, or in memory only (`None`: nothing can be saved).
     pub fn new(dir: Option<PathBuf>) -> Self {
@@ -344,8 +352,9 @@ impl Store {
             .map_err(|e| anyhow!("{e}"))
     }
 
-    /// Merges a backup into the unlocked vault; returns how many contacts it restored. Fails
-    /// with "Decrypt" for a wrong passphrase.
+    /// Merges a backup into the unlocked vault: what the vault holds and the backup does not, or
+    /// holds more recently, stays. Returns how many contacts it restored. Fails with "Decrypt" for
+    /// a wrong passphrase.
     pub fn import_backup(&mut self, file: &[u8], passphrase: &str) -> Result<usize> {
         self.need()?;
         let plain = hush_core::backup::import(passphrase, file).map_err(|e| anyhow!("{e:?}"))?;
@@ -363,21 +372,33 @@ impl Store {
         let mut n = 0;
         for c in snap.contacts {
             // A backup is untrusted input like any other: every bundle is verified again.
-            let ok = from_b64u(&c.bundle)
+            let Some(bundle) = from_b64u(&c.bundle)
                 .and_then(|b| Bundle::parse_stored(&b).ok())
-                .is_some_and(|b| b.identity.id() == c.id && hex::encode(b.id_hash()) == c.key)
-                && from_b64u(&c.secret).is_some_and(|s| s.len() == 32);
-            if !ok {
+                .filter(|b| b.identity.id() == c.id && hex::encode(b.id_hash()) == c.key)
+                .filter(|_| from_b64u(&c.secret).is_some_and(|s| s.len() == 32))
+            else {
                 continue;
-            }
+            };
             let key = c.key.clone();
-            self.save_contact(Contact {
-                name: clean_name(&c.name),
-                ..c
+            let mine = self.contact(&key).cloned();
+            let history = c.history || mine.as_ref().is_some_and(|m| m.history);
+            // A contact met again since the backup has a newer bundle, and a newer secret with it.
+            let newer = mine.filter(|m| {
+                from_b64u(&m.bundle)
+                    .and_then(|b| Bundle::parse_stored(&b).ok())
+                    .is_some_and(|b| b.expires_ms > bundle.expires_ms)
+            });
+            self.save_contact(match newer {
+                Some(mine) => Contact { history, ..mine },
+                None => Contact {
+                    name: clean_name(&c.name),
+                    history,
+                    ..c
+                },
             })?;
-            if let Some(h) = snap.history.get(&key) {
-                let start = h.len().saturating_sub(MAX_HISTORY);
-                self.write_record("history", &key, &h[start..].to_vec())?;
+            if let Some(theirs) = snap.history.get(&key) {
+                let list = merge_history(self.history(&key)?, theirs);
+                self.write_record("history", &key, &list)?;
             }
             n += 1;
         }
@@ -476,5 +497,45 @@ mod tests {
             "the forged key is dropped"
         );
         assert_eq!(b.contacts()[0].name, "Bob");
+    }
+
+    /// An older backup adds what the vault lost, and takes nothing it gained since.
+    #[test]
+    fn an_older_backup_undoes_nothing() {
+        let (_d, mut s) = store();
+        s.create("pass one").unwrap();
+        let bob = Identity::generate(&mut rng());
+        let key = hex::encode(bob.public().id_hash());
+        let met = |at: u64, secret: u8| Contact {
+            id: bob.public().id(),
+            key: key.clone(),
+            name: "Bob".into(),
+            bundle: b64u(&Bundle::create(&bob, "Bob", at, &mut rng()).bytes),
+            secret: b64u(&[secret; 32]),
+            added: 1,
+            history: true,
+        };
+        let said = |id: &str, ts: u64| HistoryEntry {
+            id: id.into(),
+            mine: false,
+            ts,
+            text: id.into(),
+            expires_at: None,
+        };
+        s.save_contact(met(now_ms() - 5 * 86_400_000, 1)).unwrap();
+        s.append_history(&key, said("m1", 1)).unwrap();
+        s.append_history(&key, said("m2", 2)).unwrap();
+        let file = s.export_backup("backup pass").unwrap();
+
+        // Since then: the contact was saved again in a new session, a message went, another came.
+        let newer = met(now_ms(), 2);
+        s.save_contact(newer.clone()).unwrap();
+        s.remove_history(&key, "m1").unwrap();
+        s.append_history(&key, said("m3", 3)).unwrap();
+
+        assert_eq!(s.import_backup(&file, "backup pass").unwrap(), 1);
+        assert!(s.contacts() == [newer], "the newer bundle and its secret stay");
+        let kept: Vec<String> = s.history(&key).unwrap().into_iter().map(|e| e.id).collect();
+        assert_eq!(kept, ["m1", "m2", "m3"], "each message once, in order");
     }
 }
