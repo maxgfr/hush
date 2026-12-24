@@ -432,8 +432,12 @@ pub async fn receive_link(mut cfg: Config, input: String, link: Link, pass: Opti
             Err(_) => {}
         }
     }
+    let missing = opened.as_ref().is_some_and(|o| saved.len() < o.manifest.files.len());
+    if missing && !use_copy {
+        eprintln!("\n  the sender left before the last file: using the sealed copy");
+    }
     let locator = link.locator.clone();
-    if use_copy {
+    if use_copy || missing {
         let (Some(o), Some(loc)) = (&opened, &locator) else {
             bail!("the sender is not there, and this link has no sealed copy");
         };

@@ -20,3 +20,10 @@ clap = { version = "4", features = ["derive", "env"] }
 qrcode = { version = "0.15", default-features = false }
 serde_json = "1"
 anyhow = "1"
+
+[dev-dependencies]
+# The engine's test harness (`hush-app/tests/common`): a relay and a blob server on localhost.
+futures-util = "0.3"
+hex = "0.4"
+tempfile = "3"
+tokio-tungstenite = "0.30"
