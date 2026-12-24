@@ -59,6 +59,45 @@ test("the TURN password is never kept in clear, and survives a reload", async ({
   expect(alice.errors).toEqual([]);
 });
 
+test("the network form saved in one tab does not undo what another tab saved", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice");
+  await open(alice);
+  const other = await alice.ctx.newPage();
+  await other.goto(alice.page.url());
+  for (const page of [alice.page, other])
+    await page.getByRole("button", { name: "Settings" }).click();
+  await alice.page.getByRole("textbox", { name: "Trackers" }).fill("wss://half.typed.example");
+
+  await other.getByRole("textbox", { name: "Nostr relays" }).fill("wss://relay.example");
+  await other.getByPlaceholder("turn:turn.example.org:3478").fill("turn:relay.example:3478");
+  await other.getByPlaceholder("username").fill("alice");
+  await other.getByPlaceholder("credential").fill("hunter2-turn");
+  await other.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(other.getByRole("button", { name: "Saved" })).toBeVisible();
+
+  // The first tab shows them, and keeps what was being typed there.
+  await expect(alice.page.getByRole("textbox", { name: "Nostr relays" })).toHaveValue(
+    "wss://relay.example",
+  );
+  await expect(alice.page.getByRole("textbox", { name: "Trackers" })).toHaveValue(
+    "wss://half.typed.example",
+  );
+  await alice.page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(alice.page.getByRole("button", { name: "Saved" })).toBeVisible();
+  await alice.page.reload();
+  await alice.page.getByRole("button", { name: "Settings" }).click();
+  await expect(alice.page.getByRole("textbox", { name: "Nostr relays" })).toHaveValue(
+    "wss://relay.example",
+  );
+  await expect(alice.page.getByRole("textbox", { name: "Trackers" })).toHaveValue(
+    "wss://half.typed.example",
+  );
+  await expect(alice.page.getByPlaceholder("credential")).toHaveValue("hunter2-turn");
+  await alice.ctx.close();
+});
+
 test("a full storage is reported instead of claiming the change was saved", async ({ browser }) => {
   const alice = await person(browser, "Alice");
   await open(alice);

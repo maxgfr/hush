@@ -1,6 +1,12 @@
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
-import { DEFAULT_SETTINGS, saveSettings, saveTurn, settings } from "../../app/settings";
+import {
+  DEFAULT_SETTINGS,
+  type Settings,
+  saveSettings,
+  saveTurn,
+  settings,
+} from "../../app/settings";
 import { go, transports } from "../../app/state";
 import { cleanHost } from "../../drop/blossom";
 import { Icon } from "../components/Icons";
@@ -12,13 +18,32 @@ const lines = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
+const FIELDS = ["relays", "trackers", "stun", "blossom"] as const;
+type Field = (typeof FIELDS)[number];
+
+/** The addresses of their kind in the text of a field. */
+const READ: Record<Field, (text: string) => string[]> = {
+  relays: (s) => lines(s).filter((u) => /^wss:\/\//.test(u)),
+  trackers: (s) => lines(s).filter((u) => /^wss:\/\//.test(u)),
+  stun: (s) => lines(s).filter((u) => /^stuns?:/.test(u)),
+  blossom: (s) =>
+    lines(s)
+      .map(cleanHost)
+      .filter((h): h is string => !!h)
+      .slice(0, 8),
+};
+
 export function SettingsScreen(): JSX.Element {
   const s = settings.value;
-  const [relays, setRelays] = useState(s.relays.join("\n"));
-  const [trackers, setTrackers] = useState(s.trackers.join("\n"));
-  const [stun, setStun] = useState(s.stun.join("\n"));
-  const [turn, setTurn] = useState(s.turn ?? { url: "", username: "", credential: "" });
-  const [blossom, setBlossom] = useState(s.blossom.join("\n"));
+  // What was typed and not saved yet; a field left alone shows what is saved, also by another tab.
+  const [typed, setTyped] = useState<Partial<Record<Field, string>>>({});
+  const [typedTurn, setTypedTurn] = useState<Settings["turn"]>(null);
+  const turn = typedTurn ?? s.turn ?? { url: "", username: "", credential: "" };
+  const text = (f: Field) => typed[f] ?? s[f].join("\n");
+  const type = (f: Field) => (e: Event) => {
+    const { value } = e.target as HTMLTextAreaElement;
+    setTyped((t) => ({ ...t, [f]: value }));
+  };
   const [saved, setSaved] = useState(false);
   // A preference that could not be stored (storage of the shared origin full, or blocked).
   const [unsaved, setUnsaved] = useState(false);
@@ -26,24 +51,16 @@ export function SettingsScreen(): JSX.Element {
 
   const save = async (e: Event) => {
     e.preventDefault();
-    const kept = {
-      relays: lines(relays).filter((u) => /^wss:\/\//.test(u)),
-      trackers: lines(trackers).filter((u) => /^wss:\/\//.test(u)),
-      stun: lines(stun).filter((u) => /^stuns?:/.test(u)),
-      blossom: lines(blossom)
-        .map(cleanHost)
-        .filter((h): h is string => !!h)
-        .slice(0, 8),
-    };
-    // Show what is used: a line that is not an address of its kind is gone.
-    setRelays(kept.relays.join("\n"));
-    setTrackers(kept.trackers.join("\n"));
-    setStun(kept.stun.join("\n"));
-    setBlossom(kept.blossom.join("\n"));
+    // Only what was typed here: the rest may be older than what another tab saved.
+    const kept: Partial<Settings> = {};
+    for (const f of FIELDS) if (typed[f] !== undefined) kept[f] = READ[f](typed[f]);
     const stored = saveSettings(kept);
-    const ok = (await saveTurn(turn.url ? turn : null)) && stored;
+    // Show what is used: a line that is not an address of its kind is gone.
+    setTyped({});
+    const ok = (!typedTurn || (await saveTurn(turn.url ? turn : null))) && stored;
     setUnsaved(!ok);
     if (!ok) return;
+    setTypedTurn((now) => (now === typedTurn ? null : now));
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
   };
@@ -119,9 +136,9 @@ export function SettingsScreen(): JSX.Element {
         <textarea
           rows={4}
           aria-label={t("relays")}
-          value={relays}
+          value={text("relays")}
           spellcheck={false}
-          onInput={(e) => setRelays((e.target as HTMLTextAreaElement).value)}
+          onInput={type("relays")}
         />
         <label class="check">
           <input
@@ -134,18 +151,13 @@ export function SettingsScreen(): JSX.Element {
         <textarea
           rows={2}
           aria-label={t("trackers")}
-          value={trackers}
+          value={text("trackers")}
           spellcheck={false}
-          onInput={(e) => setTrackers((e.target as HTMLTextAreaElement).value)}
+          onInput={type("trackers")}
         />
         <label class="field">
           <span>{t("stun")}</span>
-          <textarea
-            rows={2}
-            value={stun}
-            spellcheck={false}
-            onInput={(e) => setStun((e.target as HTMLTextAreaElement).value)}
-          />
+          <textarea rows={2} value={text("stun")} spellcheck={false} onInput={type("stun")} />
         </label>
         <fieldset class="field">
           <legend>{t("turn")}</legend>
@@ -154,7 +166,7 @@ export function SettingsScreen(): JSX.Element {
             placeholder="turn:turn.example.org:3478"
             aria-label="TURN URL"
             value={turn.url}
-            onInput={(e) => setTurn({ ...turn, url: (e.target as HTMLInputElement).value })}
+            onInput={(e) => setTypedTurn({ ...turn, url: (e.target as HTMLInputElement).value })}
           />
           <input
             type="text"
@@ -162,7 +174,9 @@ export function SettingsScreen(): JSX.Element {
             aria-label="TURN username"
             autocomplete="off"
             value={turn.username}
-            onInput={(e) => setTurn({ ...turn, username: (e.target as HTMLInputElement).value })}
+            onInput={(e) =>
+              setTypedTurn({ ...turn, username: (e.target as HTMLInputElement).value })
+            }
           />
           <input
             type="password"
@@ -170,7 +184,9 @@ export function SettingsScreen(): JSX.Element {
             aria-label="TURN credential"
             autocomplete="off"
             value={turn.credential}
-            onInput={(e) => setTurn({ ...turn, credential: (e.target as HTMLInputElement).value })}
+            onInput={(e) =>
+              setTypedTurn({ ...turn, credential: (e.target as HTMLInputElement).value })
+            }
           />
           <small class="hint">{t("turnHint")}</small>
         </fieldset>
@@ -194,10 +210,10 @@ export function SettingsScreen(): JSX.Element {
           <span>{t("blobServers")}</span>
           <textarea
             rows={3}
-            value={blossom}
+            value={text("blossom")}
             spellcheck={false}
             data-testid="blossom-servers"
-            onInput={(e) => setBlossom((e.target as HTMLTextAreaElement).value)}
+            onInput={type("blossom")}
           />
           <small class="hint">{t("blobServersHint")}</small>
         </label>
@@ -214,10 +230,7 @@ export function SettingsScreen(): JSX.Element {
             type="button"
             class="btn btn-ghost"
             onClick={() => {
-              setRelays(DEFAULT_SETTINGS.relays.join("\n"));
-              setTrackers(DEFAULT_SETTINGS.trackers.join("\n"));
-              setStun(DEFAULT_SETTINGS.stun.join("\n"));
-              setBlossom(DEFAULT_SETTINGS.blossom.join("\n"));
+              setTyped(Object.fromEntries(FIELDS.map((f) => [f, DEFAULT_SETTINGS[f].join("\n")])));
             }}
           >
             {t("reset")}
