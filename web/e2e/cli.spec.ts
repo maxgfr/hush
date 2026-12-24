@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { expect, test } from "@playwright/test";
 import { close, createLink, HOST, open, person, sas, say, unzip } from "./helpers";
 import { knock, newId, typeId } from "./rooms";
@@ -36,12 +37,13 @@ function run(args: string[]): Proc {
   const child = spawn(BIN, args, { stdio: ["pipe", "pipe", "pipe"] });
   const out: string[] = [];
   const err: string[] = [];
-  child.stdout?.on("data", (d: Buffer) => out.push(...d.toString().split("\n").filter(Boolean)));
-  child.stderr?.on("data", (d: Buffer) => {
-    if (process.env.HUSH_E2E_VERBOSE) process.stderr.write(`[cli] ${d}`);
-    err.push(...d.toString().split("\n").filter(Boolean));
+  // Whole lines: what the CLI writes at once can come in several pieces.
+  createInterface({ input: child.stdout }).on("line", (l) => l && out.push(l));
+  createInterface({ input: child.stderr }).on("line", (l) => {
+    if (process.env.HUSH_E2E_VERBOSE) process.stderr.write(`[cli] ${l}\n`);
+    if (l) err.push(l);
   });
-  const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+  const exited = new Promise<number | null>((r) => child.on("close", (code) => r(code)));
   return { child, out, err, exited, write: (l) => child.stdin?.write(`${l}\n`) };
 }
 
