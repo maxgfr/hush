@@ -102,11 +102,22 @@ export function saveSettings(next: Partial<Settings>): boolean {
 
 const TURN_SECRET = "turn-credential";
 
+/** A new random value each time a credential is sealed, for the other tabs to read it. */
+const TURN_SEALED_KEY = "hush.turn-sealed.v1";
+
 /** Saves the TURN server, its credential sealed apart. False if any of it could not be kept. */
 export async function saveTurn(turn: Settings["turn"]): Promise<boolean> {
   // The credential first: another tab reads it as soon as it hears of the new login.
   const sealed = await writeSecret(TURN_SECRET, turn?.credential ?? "");
-  return saveSettings({ turn }) && sealed;
+  const stored = saveSettings({ turn });
+  if (turn && sealed) {
+    try {
+      localStorage.setItem(TURN_SEALED_KEY, crypto.randomUUID());
+    } catch {
+      // The other tabs read it when they are reloaded.
+    }
+  }
+  return stored && sealed;
 }
 
 /**
@@ -126,13 +137,26 @@ export async function loadTurnCredential(): Promise<void> {
   }
 }
 
+/** Takes the credential another tab just sealed for the login in use. */
+async function takeSealedCredential(): Promise<void> {
+  const turn = settings.value.turn;
+  if (!turn) return;
+  // None: the other tab saved the login without a password.
+  const credential = (await readSecret(TURN_SECRET)) ?? "";
+  if (settings.value.turn === turn) {
+    settings.value = { ...settings.value, turn: { ...turn, credential } };
+  }
+}
+
 /**
  * Takes over what another tab just saved: this one would otherwise write its older copy back over
  * it with the next change ("always go through TURN" would go off by itself).
  */
 export function followOtherTabs(target: EventTarget): void {
   target.addEventListener("storage", (e) => {
-    if ((e as StorageEvent).key !== KEY) return;
+    const { key } = e as StorageEvent;
+    if (key === TURN_SEALED_KEY) void takeSealedCredential();
+    if (key !== KEY) return;
     let raw: string | null = null;
     try {
       raw = localStorage.getItem(KEY);
@@ -144,10 +168,12 @@ export function followOtherTabs(target: EventTarget): void {
     const { turn } = settings.value;
     const next = readSettings(raw);
     // The credential is not in there: ours is still good for the same login.
+    const inClear = next.turn?.credential;
     if (turn && next.turn?.url === turn.url && next.turn.username === turn.username)
       next.turn = turn;
     settings.value = next;
-    void loadTurnCredential();
+    // Ours is not sealed again: another tab may have sealed a newer one.
+    if (inClear || !next.turn?.credential) void loadTurnCredential();
   });
 }
 if (typeof window !== "undefined") followOtherTabs(window);

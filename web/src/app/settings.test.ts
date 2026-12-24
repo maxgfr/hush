@@ -121,6 +121,54 @@ describe("two tabs of hush", () => {
       relayOnly: true,
     });
   });
+
+  /** Two tabs with the same TURN login; `tell` hands `mod` the storage events a browser would. */
+  async function sameLogin(name: string) {
+    const there = (await import(`./settings?${name}`)) as typeof mod;
+    const here = new EventTarget();
+    mod.followOtherTabs(here);
+    await mod.saveTurn({ ...turn, credential: "old" });
+    there.settings.value = mod.settings.value;
+    let seen = new Map(store);
+    const tell = async () => {
+      const keys = [...store.keys()].filter((k) => store.get(k) !== seen.get(k));
+      seen = new Map(store);
+      for (const key of keys) here.dispatchEvent(Object.assign(new Event("storage"), { key }));
+      await Bun.sleep(1);
+    };
+    return { there, tell };
+  }
+
+  test("a new password for the same TURN login reaches the other", async () => {
+    const { there, tell } = await sameLogin("password");
+    expect(await there.saveTurn({ ...turn, credential: "n3w-pass" })).toBe(true);
+    await tell();
+    expect(mod.iceServers().at(-1)?.credential).toBe("n3w-pass");
+    expect([...store.values()].join()).not.toContain("n3w-pass");
+
+    expect(await there.saveTurn({ ...turn, credential: "" })).toBe(true);
+    await tell();
+    expect(mod.iceServers().at(-1)?.credential).toBe("");
+  });
+
+  test("a password that could not be sealed stays in the tab it was typed in", async () => {
+    const { there, tell } = await sameLogin("unsealed");
+    secretsWork = false;
+    expect(await there.saveTurn({ ...turn, credential: "n3w-pass" })).toBe(false);
+    await tell();
+    expect(mod.settings.value.turn?.credential).toBe("old");
+    expect([...store.values()].join()).not.toContain("n3w-pass");
+  });
+
+  test("a tab with the older password does not seal it over the new one", async () => {
+    const { there, tell } = await sameLogin("older");
+    // Sealed by the other tab, which did not tell yet, or could not.
+    sealed.set("turn-credential", "n3w-pass");
+    there.saveSettings({ ttl: 60 });
+    await tell();
+    expect(mod.settings.value.ttl).toBe(60);
+    expect(sealed.get("turn-credential")).toBe("n3w-pass");
+  });
 });
 
 describe("stored settings another page may have written", () => {
