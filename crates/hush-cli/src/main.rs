@@ -71,7 +71,7 @@ enum Command {
         #[arg(long, default_value_t = 1440)]
         expires: u64,
         /// Never store a sealed copy: the link works only while this runs.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["to", "to_self"])]
         p2p_only: bool,
         /// Delete the sealed copy after the first download (otherwise it stays until it expires).
         #[arg(long)]
@@ -774,5 +774,15 @@ mod tests {
             assert!(qrcode::QrCode::new(p.as_bytes()).is_ok());
         }
         assert_eq!(joined, code);
+    }
+
+    /// A drop sealed to someone is always stored: it cannot also be peer to peer only.
+    #[test]
+    fn a_sealed_drop_is_never_peer_to_peer_only() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["hush", "send", "a.txt"], args].concat());
+        assert!(parse(&["--p2p-only"]).is_ok());
+        assert!(parse(&["--to", "Bob"]).is_ok());
+        assert!(parse(&["--to", "Bob", "--p2p-only"]).is_err());
+        assert!(parse(&["--self", "--p2p-only"]).is_err());
     }
 }
