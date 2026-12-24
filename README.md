@@ -20,6 +20,7 @@
 | One-to-one links | The first person to open the link takes it. A latecomer is told "link already used", which reveals an interception. |
 | Accidental reload | The same browser tab can reconnect to an open peer using a new encrypted session; the address bar holds a local route, not a shareable invite. It does not restore past messages on the reloaded side. |
 | Group links | A full mesh of pairwise post-quantum sessions, up to 16 people. The room can be locked. |
+| Named rooms | A group under an ID you choose, easy to say aloud: `max-team`. The ID only leads to the room. To enter, someone inside accepts you, or you know the room's passphrase. It is open as long as someone is in it. Web app and CLI only: the phone apps do not support rooms yet. |
 | Files | Up to 4 GB, files and folders, sent peer to peer and checked with SHA-256. Without a direct path they come through a sealed copy. |
 | Drops | Send files by link, like a transfer service: peer to peer while you are both online, otherwise from a sealed copy on public blob servers that only ever see ciphertext. One-time or not, with a passphrase, or sealed to contacts or yourself so the link holds no key. |
 | Disappearing messages | A timer from 30 s to 1 week, enforced on both sides. |
@@ -57,6 +58,9 @@ That is much stronger than RSA, which a quantum computer breaks outright. It sti
 brew install maxgfr/tap/hush
 hush chat                                   # prints a link (and a QR code), then chat in the terminal
 hush chat 'https://hush.maxgfr.fr/#3.s.…'
+hush room max-team                          # open a room under an ID, and let each person in
+hush room max-team --passphrase             # or: whoever knows the passphrase enters (it is asked for)
+hush chat max-team                          # join a room by its ID (or its link)
 hush send report.pdf photos/                # prints a link: peer to peer now, a sealed copy for later
 hush send film.mkv --p2p-only               # nothing stored: the link works while this runs
 hush send contrat.pdf --to Alice --identity hush-backup.hush   # sealed to a contact, signed by you
@@ -71,6 +75,7 @@ In a chat:
 - `/file PATH` sends a file.
 - `/get ID` downloads one.
 - `/code CODE` pastes an offline code.
+- `/accept N` and `/refuse N` answer someone who asks to enter the room.
 - `/quit` ends the conversation and erases the keys.
 
 Useful flags:
@@ -83,7 +88,7 @@ Useful flags:
 
 ## Phones
 
-The Android and iOS apps open the same links, groups, contacts and backups as the web app. Nearby, they also find each other over Bluetooth LE or Wi-Fi, with no network at all. See [docs/MOBILE.md](docs/MOBILE.md) for how they work, how to build and install them, and the two-phone test checklist.
+The Android and iOS apps open the same links, groups, contacts and backups as the web app. They do not support named rooms yet, and refuse their links. Nearby, they also find each other over Bluetooth LE or Wi-Fi, with no network at all. See [docs/MOBILE.md](docs/MOBILE.md) for how they work, how to build and install them, and the two-phone test checklist.
 
 ## Development
 

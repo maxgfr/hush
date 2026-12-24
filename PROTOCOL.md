@@ -366,11 +366,15 @@ psk  = Expand(root, "hush/v1/link/psk", 32)                                     
 psk  = Expand(Extract(root, Argon2id(P, salt = H("hush/v1/room/pass" || N)[..16], m = 64 MiB, t = 3, p = 1)), "hush/v1/link/psk", 32)
 ```
 
-The handshake is that of §3, with `mode = "n"` and `expiry = 0` in the prologue. The topic does not depend on how the room is entered: a passphrase room and an approval room of one id meet on the same channel, but neither's HS1 opens in the other. A client creates a passphrase room only with a passphrase of at least 12 characters (after NFKC); it does not check this when joining.
+The handshake is that of §3, with `mode = "n"` and `expiry = 0` in the prologue. The topic does not depend on how the room is entered: a passphrase room and an approval room can share an id. They meet on the same channel, but neither's HS1 opens in the other, and nobody in one sees the other. A client creates a passphrase room only with a passphrase of at least 12 characters (after NFKC); it does not check this when joining.
 
 **The channel is public** to whoever guesses the id. A full replay guard (§2) therefore forgets its oldest nonces there instead of refusing new envelopes, and nothing on the channel proves membership.
 
-**Presence.** LOOKUP asks whether someone is there. Members answer HERE, at most once per second, with one byte: `0` = passphrase, `1` = approval. A client that only has the id learns from it whether to ask for a passphrase (a link already says it, and wins), and a creator that the id is already open.
+**Presence.** LOOKUP asks whether someone is there. Members answer HERE, at most once per second, with one byte: `0` = passphrase, `1` = approval. A client that only has the id learns from it whether to ask for a passphrase (a link already says it, and wins), and a creator that the id is already open. It asks up to 3 times, 2 s apart, and takes 2 s more of silence for an empty room.
+- **Two people who open the same id at the same moment** both hear silence, and do not find each other: each is alone in a room. One of them has to leave and join.
+- **HERE can be forged,** like all that is on the channel. Someone can claim that an id is taken, or, when only the id was typed, that a passphrase room is entered by approval: the guest then knocks at the forger's door, with its name and no passphrase. A client that was given a passphrase therefore ignores an answer that says "approval", and a link with `.p` leaves nothing to claim.
+
+**Nearby links** (§8) do not carry rooms: a room's discovery token could be computed from a guessed id, and would tell who is in it to anyone around.
 
 **Knocking** (approval rooms). The guest sends KNOCK to everyone:
 
@@ -381,14 +385,21 @@ pow   = smallest u64 n such that H("hush/v1/pow" || room_id || u32(day) || H(HS1
 
 - The guest sends the same KNOCK body every 6 s, each time in a new envelope. Members accept the proof for today and yesterday, and forget a knock after 30 s of silence.
 - Once in, the guest sends it 5 more times, for the members who missed it.
-- A member keeps at most 20 knocks waiting, and none when the room is locked or full.
+- **Then it takes no HS2 any more** (within 12 s of the last one). This is a requirement, not an economy. By approval the psk derives from the id alone, so whoever recorded a KNOCK can answer it with a valid HS2, and becomes a member in that guest's eyes, though no member let them in. Until then the guest cannot tell such an answer from a member's: only the emojis can.
+- A member keeps at most 20 knocks waiting, and none when the room is locked or full. It looks for a known `H(HS1)` before it applies that limit, or a full list would let the guests on it expire while they still knock.
 - An HS1 sent alone (kind 1) is ignored in an approval room, and a KNOCK in a passphrase room.
 
 **Admitting and refusing.** Any member may decide, and the decision holds for all. `hs1` is `H(HS1)`, so it is about this knock only.
 
-- **Admit:** the member sends `{"t":"admit","hs1"}` on its sessions (§4, lane 0), then answers HS2. The others answer HS2 to the same HS1, as in a group. An `admit` that arrives before its KNOCK is kept for 5 minutes.
-- **Refuse:** the member sends `{"t":"refuse","hs1"}` on its sessions, and TAKEN to the guest. The others drop the knock.
-- `admit` wins over `refuse`. Anyone who guesses the id can forge a TAKEN: the guest ignores it once it has a peer.
+- **Admit:** the member sends `{"t":"admit","hs1"}` on its sessions (§4, lane 0), then answers HS2. The others answer HS2 to the same HS1, as in a group. An `admit` that arrives before its KNOCK is kept for 5 minutes. It holds for the first tag that sent the KNOCK.
+- **Newcomers are told.** When a session opens, a member sends on it the `admit` its own user decided in the last 5 minutes, spent or not: someone let in while the newcomer was on its way would otherwise knock at a member that knows nothing of it. It never passes on an `admit` it heard from another member, who tells the newcomer itself when their session opens. This is a requirement: a guest cannot yet tell a forged member from a real one (see above), so relaying would turn a forgery in its eyes into an admission to the room.
+- **An admission is spent once used.** After an HS1 led to a session, a member neither answers it nor asks about it again. The same holds for an HS1 in a passphrase room.
+- **Refuse:** the member sends `{"t":"refuse","hs1"}` on its sessions, and TAKEN to the guest. The others drop the knock. If the guest still knocks, it missed the TAKEN: the member who refused sends it again, at most every 5 s.
+- `admit` wins over `refuse`, whichever came first.
+- Anyone who guesses the id can forge a TAKEN: the guest ignores it once it has a peer, or while it answers an HS2.
+- A member remembers at most 64 decisions, for 5 minutes, and forgets the oldest first.
 - **No HS2 leaves before the approval:** it carries the SDP offer, hence IP addresses.
+
+**Tie-break.** A guest who is in answers like any member, so two guests let in together answer each other's HS1, and each would wait for the other's HS3. When a guest receives an HS2 from a tag it is answering itself, the one with the smaller tag (compared as bytes) drops its own answer and takes the other's; the one with the larger tag ignores the HS2. An HS2 that was lost comes again with the next KNOCK.
 
 The name in a knock's HS1 is whatever the guest typed, and whoever guesses the id can answer as the room: only the emojis (§3) tell who is on the other side.

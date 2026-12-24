@@ -105,6 +105,14 @@ Saved contacts were verified when they were saved, and reconnect with a mutually
   - A drop sealed to identities opens only with one of those identities' seeds; its link holds no key.
   - Send with "peer to peer only" (`--p2p-only`) or turn the servers off in Settings (`--no-servers`) to store nothing anywhere.
 - **Group messages** are encrypted pairwise. A member who leaves keeps what they already received. Names are made unique within a group and renames are announced, but a name is still chosen by its owner: compare the emojis with each member.
+- **Named rooms have a guessable name.** A room's id is chosen by a person and says nothing secret. Whoever guesses it, or hears it, has the powers below.
+  - They see whether the room is open, can knock, and read the display names of those who knock.
+  - They can impersonate the room to someone who is entering, or claim that it is already open. Nobody owns an id. Only the emojis tell who is there.
+  - A knock's name is whatever its sender typed.
+  - Until about 40 s after entering a room by approval, a guest still takes answers from members it has not met, and someone who recorded its knock can forge one. They then appear in that guest's room though nobody accepted them, read what it writes there, and can let others in, but only in that guest's eyes: the other members neither see them nor let in whom they admit.
+  - Someone that guest accepts by hand during that time is admitted for the whole room, once the guest is in it. Compare the emojis with the people you see before you accept anyone.
+  - A room's passphrase can be attacked offline: someone who knows the id and records one attempt to enter can try passphrases against it. Argon2id slows each guess, and a new room refuses fewer than 12 characters. Choose several random words.
+  - So compare the emojis with every person your room shows, not only the one you came for, before you say anything that matters.
 - **Contacts.**
   - Contacts are saved only after both people compared the emojis. They reconnect with keys only they hold.
   - The first message of a reconnection carries no secret, but it has no forward secrecy: prekeys are derived from the identity seed.
