@@ -1,21 +1,21 @@
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
 import { contactLabel } from "../../app/contacts";
+import { erase, lock } from "../../app/keep-switch";
 import { contactsManager, go, makeWay, myName, running, showChat } from "../../app/state";
 import {
   type Contact,
   contacts,
-  eraseVault,
   type HistoryEntry,
   identity,
   loadHistory,
-  lockVault,
   removeContact,
   setHistory,
   vaultState,
 } from "../../app/store";
 import { BackupPanel } from "../components/BackupPanel";
 import { Icon } from "../components/Icons";
+import { SyncPanel } from "../components/SyncPanel";
 import { VaultGate } from "../components/VaultGate";
 import { t } from "../i18n";
 
@@ -240,14 +240,7 @@ export function ContactsScreen(): JSX.Element {
         </button>
         <h1 class="title">{t("contacts")}</h1>
         {unlocked ? (
-          <button
-            type="button"
-            class="btn btn-ghost btn-small"
-            onClick={() => {
-              contactsManager().stop();
-              lockVault();
-            }}
-          >
+          <button type="button" class="btn btn-ghost btn-small" onClick={lock}>
             <Icon name="lock" size={16} />
             {t("vaultLock")}
           </button>
@@ -277,17 +270,14 @@ export function ContactsScreen(): JSX.Element {
           )}
           {identity.value ? <AddById /> : null}
           <BackupPanel />
+          <SyncPanel />
           <button
             type="button"
             class="btn btn-danger-ghost btn-small"
             onClick={() => {
               if (confirm(t("vaultDeleteConfirm"))) {
                 setEraseFailed(false);
-                contactsManager().stop();
-                eraseVault().catch(() => {
-                  contactsManager().watch();
-                  setEraseFailed(true);
-                });
+                erase().catch(() => setEraseFailed(true));
               }
             }}
           >

@@ -1204,3 +1204,15 @@ figure.qr-wrap {
   outline: 2px dashed var(--accent);
   outline-offset: -8px;
 }
+/* localkeep's panel, in hush's colours */
+.keep {
+  --lk-accent: var(--accent);
+  --lk-on-accent: var(--on-accent);
+  --lk-bg: var(--surface);
+  --lk-fg: var(--text);
+  --lk-muted: var(--muted);
+  --lk-line: var(--line-strong);
+  --lk-danger: var(--danger);
+  --lk-radius: var(--radius-sm);
+  --lk-font: var(--font);
+}

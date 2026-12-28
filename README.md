@@ -30,6 +30,7 @@
 | Contacts (opt-in) | Reconnect later without a new link. Saved contacts are kept in an encrypted vault (Argon2id + XChaCha20-Poly1305) that only your passphrase opens. |
 | Requests by identifier (opt-in) | Someone who knows your identifier can ask to talk, with a proof of work against spam, and only once you accept. |
 | Encrypted backups | One file with your identifier, contacts and any history you chose to keep. The CLI reads the same format. |
+| Sync between your browsers (opt-in) | Your identifier and contacts, never messages, sealed with pqbox by [localkeep](https://github.com/maxgfr/localkeep) before they go to a storage of your own (a private GitHub, GitLab or Codeberg repository, S3, WebDAV, a folder). Set up from the contacts screen; the phones and the CLI use backup files. |
 | Offline | Swap the handshake as QR codes on a shared Wi-Fi or hotspot, with no Internet at all. |
 
 The protocol (handshakes, ratchet, envelopes, vault, backups, drops) is a single Rust crate, and every cryptographic primitive in it comes from [pqbox](https://github.com/maxgfr/pqbox). It is compiled to WebAssembly for the web app. Natively, it powers the engine shared by the CLI and the Android and iOS apps, which also talk over Bluetooth and Wi-Fi with no network at all. See [PROTOCOL.md](PROTOCOL.md) for every byte and [SECURITY.md](SECURITY.md) for what is protected and what is not.

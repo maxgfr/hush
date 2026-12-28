@@ -142,3 +142,33 @@ test("a contact can be called again as soon as the call that got no answer is en
     book.stop();
   }
 }, 30_000);
+
+test("a contact saved again is listened for where the new secret says", async () => {
+  const who = hush().Identity.generate();
+  const bob = contactOf(who, "Bob", Date.now());
+  await saveContact(bob);
+  const listening = new Set<number>();
+  let n = 0;
+  const book = new Contacts(
+    {
+      listen() {
+        const id = ++n;
+        listening.add(id);
+        return () => listening.delete(id);
+      },
+      send() {},
+    } as unknown as Rendezvous,
+    () => "Ana",
+  );
+  book.watch();
+  try {
+    book.watch();
+    expect([...listening]).toEqual([1]);
+    await saveContact({ ...bob, secret: toB64u(new Uint8Array(32).fill(2)) });
+    book.watch();
+    expect([...listening]).toEqual([2]);
+  } finally {
+    book.stop();
+  }
+  expect([...listening]).toEqual([]);
+}, 30_000);

@@ -131,7 +131,10 @@ export class Contacts {
   /** Chats with people met through their identifier, before they are saved. */
   readonly strangers = signal<ContactChat[]>([]);
 
-  private readonly listening = new Map<string, { channel: Channel; off: () => void }>();
+  private readonly listening = new Map<
+    string,
+    { channel: Channel; secret: string; off: () => void }
+  >();
   private readonly handshaking = new Map<string, number>();
   private readonly savingFor = new WeakSet<PeerConn>();
   /** Chats whose history could not be written. */
@@ -339,9 +342,12 @@ export class Contacts {
   watch(): void {
     const me = this.me();
     if (!me) return;
-    const keys = new Set(contacts.value.map((c) => c.key));
+    const secrets = new Map(contacts.value.map((c) => [c.key, c.secret]));
     for (const [k, l] of this.listening) {
-      if (!keys.has(k)) {
+      // Gone, or saved again, here or on another device: they are now met where the new secret says.
+      if (secrets.get(k) !== l.secret) {
+        const chat = this.chats.value.get(k);
+        if (!chat?.connected.value) chat?.end();
         l.off();
         l.channel.free();
         this.listening.delete(k);
@@ -351,7 +357,7 @@ export class Contacts {
       if (this.listening.has(c.key)) continue;
       const channel = hush().Channel.forContact(fromB64u(c.secret));
       const off = this.rendezvous.listen(channel, (env) => this.onContactEnvelope(c.key, env));
-      this.listening.set(c.key, { channel, off });
+      this.listening.set(c.key, { channel, secret: c.secret, off });
       this.here(c.key);
     }
     if (!this.timer) {

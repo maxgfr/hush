@@ -248,7 +248,7 @@ vault header = "HUSHVT" || 0x02 || u32(m_kib) || u32(t) || u32(p) || salt(16) ||
 record       = nonce(24) || XAEAD(Expand(DEK, "hush/v1/vault/records"), aad = "hush/v1/vault/rec" || kind || 0 || id, pad(json))
 storage key  = hex(HMAC(Expand(DEK, "hush/v1/vault/index"), kind || 0 || id)[..16])
 backup       = "HUSHBK" || 0x02 || u32(m_kib) || u32(t) || u32(p) || salt(16) || XAEAD(Argon2id(P), aad = header, pad(snapshot))
-snapshot     = {"v":1, "identity": {"seed": b64u, "name"} | null, "contacts": [{"id","key","name","bundle","secret","added","history"}], "history": {key: [{"id","mine","ts","text","expiresAt"?}]}}
+snapshot     = {"v":1, "identity": {"seed": b64u, "name"} | null, "contacts": [{"id","key","name","bundle","secret","added","history","met"?}], "history": {key: [{"id","mine","ts","text","expiresAt"?}]}}
 ```
 
 Argon2id costs are read from the header. Costs above 256 MiB, 8 passes or 8 lanes are refused.

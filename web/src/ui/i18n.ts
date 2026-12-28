@@ -148,6 +148,7 @@ const fr = {
     "Ce coffre vient d'une autre version de hush, que celle-ci ne sait pas ouvrir. Mettez l'application à jour si vous le pouvez.",
   vaultDamaged:
     "Le coffre est endommagé : aucun mot de passe ne l'ouvrira. Effacez-le, puis importez une sauvegarde.",
+  vaultGone: "Ce coffre vient d'être effacé dans un autre onglet.",
   vaultWorking: "Chiffrement…",
   vaultDelete: "Effacer le coffre",
   vaultDeleteFailed:
@@ -379,6 +380,7 @@ const en: Record<Key, string> = {
   vaultVersion:
     "This vault comes from another version of hush, which this one cannot open. Update the app if you can.",
   vaultDamaged: "The vault is damaged: no passphrase will open it. Erase it, then import a backup.",
+  vaultGone: "This vault was just erased in another tab.",
   vaultWorking: "Encrypting…",
   vaultDelete: "Erase the vault",
   vaultDeleteFailed:

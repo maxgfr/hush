@@ -89,7 +89,8 @@ class FakeTransaction {
       this.onabort?.();
       return;
     }
-    this.idb.databases.set(this.name, data);
+    // One that only read must not put back what it saw over a write made meanwhile.
+    if (this.write) this.idb.databases.set(this.name, data);
     this.oncomplete?.();
   }
 }

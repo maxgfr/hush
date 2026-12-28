@@ -32,6 +32,11 @@ export interface Contact {
   secret: string;
   added: number;
   history: boolean;
+  /**
+   * The bundle it was saved with, once a newer one took its place. This is the one a storage of the
+   * user's own is given (./keep.ts): a contact sends a newer one each time we talk, which would show.
+   */
+  met?: string;
 }
 
 export interface HistoryEntry {
@@ -55,6 +60,8 @@ export type VaultState = "loading" | "none" | "locked" | "unlocked";
 export const vaultState = signal<VaultState>("loading");
 export const identity = signal<Identity | null>(null);
 export const contacts = signal<Contact[]>([]);
+/** Counts the changes to the identity and to who the contacts are, as ./keep.ts saves them. */
+export const changes = signal(0);
 
 const DB = "hush";
 const STORE = "kv";
@@ -90,7 +97,6 @@ async function tx<T>(
 
 const getRaw = (k: string) =>
   tx<Uint8Array | undefined>("readonly", (s) => s.get(k) as IDBRequest<Uint8Array | undefined>);
-const putRaw = (k: string, v: Uint8Array) => tx("readwrite", (s) => s.put(v, k));
 
 function need(): Vault {
   if (!vault) throw new Error("vault locked");
@@ -104,8 +110,8 @@ async function readRecord<T>(kind: string, id: string): Promise<T | null> {
   return JSON.parse(fromUtf8(v.open(kind, id, blob))) as T;
 }
 
-type Key = readonly [kind: string, id: string];
-interface Records {
+export type Key = readonly [kind: string, id: string];
+export interface Records {
   /** The record, null when there is none; throws when it is damaged. Only the keys asked for. */
   read<T>(kind: string, id: string): T | null;
   write(kind: string, id: string, value: unknown): void;
@@ -116,42 +122,58 @@ interface Records {
  * Reads the records of `keys`, then changes what `work` decides, all in one transaction: two
  * changes at once (messages arriving together, another tab of hush) never undo each other.
  */
-async function transact<T>(keys: Key[], work: (r: Records) => T): Promise<T> {
+export async function transact<T>(keys: Key[], work: (r: Records) => T): Promise<T> {
   const v = need();
   const at = (kind: string, id: string) => `r:${v.index(kind, id)}`;
+  const found = new Map<string, Uint8Array>();
+  return inVault(
+    v,
+    keys.map((key) => at(...key)),
+    found,
+    (s) =>
+      work({
+        read<R>(kind: string, id: string) {
+          const blob = found.get(at(kind, id));
+          return blob ? (JSON.parse(fromUtf8(v.open(kind, id, blob))) as R) : null;
+        },
+        write: (kind, id, value) =>
+          void s.put(v.seal(kind, id, utf8(JSON.stringify(value))), at(kind, id)),
+        remove: (kind, id) => void s.delete(at(kind, id)),
+      }),
+  );
+}
+
+/**
+ * Puts what `keys` hold in `found`, then does `work`, in one transaction and only if the vault there is
+ * still `v`. Erased in another tab: what this one holds must not be written again, nor in a vault made
+ * since, which has no record under our key and could never read it. Nor may that one be erased.
+ */
+async function inVault<T>(
+  v: Vault,
+  keys: string[],
+  found: Map<string, Uint8Array>,
+  work: (s: IDBObjectStore) => T,
+): Promise<T> {
   const d = await db();
   return new Promise<T>((resolve, reject) => {
     const t = d.transaction(STORE, "readwrite");
     const s = t.objectStore(STORE);
-    const found = new Map<string, Uint8Array>();
-    const records: Records = {
-      read<R>(kind: string, id: string) {
-        const blob = found.get(at(kind, id));
-        return blob ? (JSON.parse(fromUtf8(v.open(kind, id, blob))) as R) : null;
-      },
-      write: (kind, id, value) =>
-        void s.put(v.seal(kind, id, utf8(JSON.stringify(value))), at(kind, id)),
-      remove: (kind, id) => void s.delete(at(kind, id)),
-    };
     let result: T;
     let failure: unknown = null;
-    for (const key of keys) {
-      const k = at(...key);
+    for (const k of keys) {
       const get = s.get(k) as IDBRequest<Uint8Array | undefined>;
       get.onsuccess = () => {
         if (get.result) found.set(k, get.result);
       };
     }
-    const index = s.get(at("index", "contacts"));
+    const index = s.get(`r:${v.index("index", "contacts")}`);
     // Asked for last, so answered last.
     const header = s.get(HEADER) as IDBRequest<Uint8Array | undefined>;
     header.onsuccess = () => {
       try {
-        // Erased in another tab: what this one still holds must not be written again, nor in a
-        // vault made since, which has no record under our key and could never read it.
         const h = header.result;
         if (!h || !(index.result || (opened && equalBytes(h, opened)))) throw new Error("no vault");
-        result = work(records);
+        result = work(s);
       } catch (e) {
         failure = e;
         t.abort();
@@ -202,20 +224,35 @@ export async function initStore(): Promise<void> {
   }
 }
 
-async function loadAll(): Promise<void> {
-  const me = await readRecord<StoredIdentity>("identity", "me");
-  identity.value = me ? hush().Identity.fromSeed(fromB64u(me.seed)) : null;
-  contacts.value = await storedContacts();
+/** Shows what the vault holds, once it was opened or another device's contacts came in. */
+export async function loadAll(): Promise<void> {
+  const v = need();
+  for (;;) {
+    const shown = contacts.value;
+    const me = await readRecord<StoredIdentity>("identity", "me");
+    const list = await storedContacts();
+    // Locked meanwhile: nothing of it comes back on the screen.
+    if (vault !== v) throw new Error("vault locked");
+    // Changed meanwhile, perhaps after it was read.
+    if (contacts.value !== shown) continue;
+    // The one in use is held by what runs: a vault never changes its own.
+    identity.value ??= me ? hush().Identity.fromSeed(fromB64u(me.seed)) : null;
+    contacts.value = list;
+    break;
+  }
   void navigator.storage?.persist?.().catch(() => false);
 }
 
 /** The vault's contacts: this tab's list may miss what another tab changed. */
 async function storedContacts(): Promise<Contact[]> {
+  const v = need();
   const keys = (await readRecord<string[]>("index", "contacts")) ?? [];
   const list: Contact[] = [];
   for (const k of keys) {
     // One damaged record must not hide the other contacts.
     const c = await readRecord<Contact>("contact", k).catch(() => null);
+    // All of them, or none: a backup made while the vault locks must not miss some.
+    if (vault !== v) throw new Error("vault locked");
     if (c) list.push(c);
   }
   return list;
@@ -238,6 +275,7 @@ export async function createVault(passphrase: string): Promise<void> {
   vault = res.vault;
   opened = res.header;
   await updateRecord<string[]>("index", "contacts", (old) => old ?? []);
+  if (vault !== res.vault) throw new Error("no vault"); // erased meanwhile in another tab
   vaultState.value = "unlocked";
   await loadAll();
 }
@@ -254,11 +292,17 @@ export async function unlockVault(passphrase: string): Promise<void> {
   } catch (e) {
     throw coreError(e) === "Decrypt" ? e : new Error("damaged");
   }
+  const v = vault;
   try {
     await loadAll();
-  } catch {
+    // Erased in another tab meanwhile, it would open empty.
+    await inVault(v, [], new Map(), () => {});
+    if (vault !== v) throw new Error("vault locked");
+  } catch (e) {
+    const gone = vault !== v || (e as Error).message === "no vault";
     lockVault();
-    throw new Error("damaged");
+    await initStore();
+    throw new Error(gone ? "no vault" : "damaged");
   }
   vaultState.value = "unlocked";
 }
@@ -272,10 +316,22 @@ export function lockVault(): void {
   vaultState.value = "locked";
 }
 
-/** Rejects, the vault still there and as open as it was, if the browser would not erase it. */
+/**
+ * Rejects, the vault still there and as open as it was, if the browser would not erase it, or if
+ * another one took the place of the one that is open.
+ */
 export async function eraseVault(): Promise<void> {
   // Emptied first: another tab reading the vault can put off the deletion of its database, not this.
-  await tx("readwrite", (s) => s.clear());
+  try {
+    if (vault) await inVault(vault, [], new Map(), (s) => void s.clear());
+    else await tx("readwrite", (s) => s.clear());
+  } catch (e) {
+    if ((e as Error).message !== "no vault") throw e;
+    // Gone already, with the site's data or from another tab: unless one took its place, it is done.
+    lockVault();
+    await initStore();
+    if (vaultState.value !== "none") throw e;
+  }
   lockVault();
   vaultState.value = "none";
   await new Promise<void>((resolve) => {
@@ -285,13 +341,15 @@ export async function eraseVault(): Promise<void> {
 }
 
 export async function changePassphrase(passphrase: string): Promise<void> {
-  await putRaw(HEADER, need().rewrap(normalizePassphrase(passphrase)));
+  const v = need();
+  const header = v.rewrap(normalizePassphrase(passphrase));
+  await inVault(v, [], new Map(), (s) => void s.put(header, HEADER));
 }
 
 // ------------------------------------------------------------------------------------------
 // Identity and contacts
 
-interface StoredIdentity {
+export interface StoredIdentity {
   seed: string;
   name: string;
 }
@@ -301,15 +359,21 @@ interface StoredIdentity {
  * this one was opened, and people know that one. Resolves with the vault's (`id` is freed if other).
  */
 async function adoptIdentity(id: Identity, name: string): Promise<Identity> {
+  const v = need();
   const stored = await transact([["identity", "me"]], (r) => {
     const old = r.read<StoredIdentity>("identity", "me");
     if (!old) r.write("identity", "me", { seed: toB64u(id.seed()), name });
     return old;
   });
+  if (vault !== v) {
+    id.free();
+    throw new Error("vault locked");
+  }
   // Made meanwhile in this tab: the same one, already in use.
   const mine = identity.value ?? (stored ? hush().Identity.fromSeed(fromB64u(stored.seed)) : id);
   if (mine !== id) id.free();
   identity.value = mine;
+  if (!stored) changes.value++;
   return mine;
 }
 
@@ -317,8 +381,16 @@ export async function ensureIdentity(name: string): Promise<Identity> {
   return identity.value ?? adoptIdentity(hush().Identity.generate(), name);
 }
 
+/** Puts what was just written in `v` on the screen, unless it was locked meanwhile. */
+function showContact(v: Vault, key: string, saved: Contact | null): void {
+  if (vault !== v) return;
+  const others = contacts.value.filter((x) => x.key !== key);
+  contacts.value = saved ? [...others, saved] : others;
+}
+
 /** Saves a contact. Whether a known one's messages are kept stays as stored: see `setHistory`. */
 export async function saveContact(c: Contact): Promise<void> {
+  const v = need();
   const keys: Key[] = [
     ["index", "contacts"],
     ["contact", c.key],
@@ -337,7 +409,8 @@ export async function saveContact(c: Contact): Promise<void> {
     r.write("contact", c.key, next);
     return next;
   });
-  contacts.value = [...contacts.value.filter((x) => x.key !== c.key), saved];
+  showContact(v, c.key, saved);
+  changes.value++;
 }
 
 /**
@@ -345,15 +418,15 @@ export async function saveContact(c: Contact): Promise<void> {
  * stays removed.
  */
 export async function renewContact(key: string, bundle: string, name: string): Promise<void> {
+  const v = need();
   const saved = await transact([["contact", key]], (r) => {
     const c = r.read<Contact>("contact", key);
     if (!c) return null;
-    const next = { ...c, bundle, name: c.name || name };
+    const next = { ...c, bundle, name: c.name || name, met: c.met ?? c.bundle };
     r.write("contact", key, next);
     return next;
   });
-  const others = contacts.value.filter((x) => x.key !== key);
-  contacts.value = saved ? [...others, saved] : others;
+  showContact(v, key, saved);
 }
 
 /**
@@ -383,6 +456,7 @@ export async function removeContact(key: string): Promise<void> {
     r.remove("history", key);
   });
   contacts.value = contacts.value.filter((x) => x.key !== key);
+  changes.value++;
 }
 
 function current(list: HistoryEntry[] | null): HistoryEntry[] {
@@ -429,7 +503,9 @@ export async function snapshot(): Promise<Snapshot> {
     const h = await loadHistory(c.key);
     if (h.length) history[c.key] = h;
   }
-  return { v: 1, identity: me, contacts: list, history };
+  // Always with when each was met: a bundle alone may have come long after.
+  const dated = list.map((c) => ({ ...c, met: c.met ?? c.bundle }));
+  return { v: 1, identity: me, contacts: dated, history };
 }
 
 export async function exportBackup(passphrase: string): Promise<Blob> {
@@ -489,31 +565,82 @@ export async function importBackup(file: Uint8Array, passphrase: string): Promis
     const { id } = theirs;
     otherIdentity = (await adoptIdentity(theirs, snap.identity.name)).id !== id;
   }
-  contacts.value = await storedContacts();
+  await loadAll();
   let n = 0;
   for (const c of snap.contacts) {
-    const mine = contacts.value.find((x) => x.key === c?.key);
-    let older = false;
     try {
       // Re-verify every bundle: a backup is untrusted input like any other.
       const b = parseStoredBundle(fromB64u(c.bundle));
-      // A contact met again since the backup has a newer bundle, and a newer secret with it.
-      older = !!mine && parseStoredBundle(fromB64u(mine.bundle)).expiresMs > b.expiresMs;
       if (b.id !== c.id || toHex(b.idHash) !== c.key || fromB64u(c.secret).length !== 32) continue;
+      if (c.met !== undefined && parseStoredBundle(fromB64u(c.met)).id !== c.id) continue;
     } catch {
       continue;
     }
-    const history = c.history === true;
-    await saveContact(
-      mine && older ? mine : { ...c, name: cleanName(String(c.name ?? "")), history },
-    );
-    if (history) await setHistory(c.key, true);
+    const theirs = { ...c, name: cleanName(String(c.name ?? "")), history: c.history === true };
     const h = snap.history[c.key];
-    if (Array.isArray(h))
-      await updateRecord<HistoryEntry[]>("history", c.key, (old) => mergeHistory(old ?? [], h));
+    await importContact(theirs, Array.isArray(h) ? h : []);
     n++;
   }
   return { contacts: n, otherIdentity };
+}
+
+const expiry = (bundle: string): number => parseStoredBundle(fromB64u(bundle)).expiresMs;
+
+/** The vault's contact once a backup's, already checked, is put with it. */
+function joined(mine: Contact | null, theirs: Contact): Contact {
+  if (!mine) {
+    const { met, ...rest } = theirs;
+    return met === undefined || met === theirs.bundle ? rest : theirs;
+  }
+  const history = mine.history || theirs.history;
+  const newer = expiry(theirs.bundle) >= expiry(mine.bundle);
+  // The same meeting: what came since is only a newer bundle, and must not pass for another one.
+  if (mine.secret === theirs.secret) {
+    const met = mine.met ?? mine.bundle;
+    const next = newer ? { ...theirs, history } : { ...mine, history };
+    delete next.met;
+    return next.bundle === met ? next : { ...next, met };
+  }
+  // Met again since the backup, or since what the vault holds. A phone's does not say when, nor did
+  // ours before: the newest bundle is then all there is to go by.
+  const later = theirs.met ? expiry(theirs.met) >= expiry(mine.met ?? mine.bundle) : newer;
+  return { ...(later ? theirs : mine), history };
+}
+
+/** In one transaction: what another tab or a sync changes meanwhile is compared too. */
+async function importContact(theirs: Contact, messages: HistoryEntry[]): Promise<void> {
+  const v = need();
+  const { key } = theirs;
+  const keys: Key[] = [
+    ["index", "contacts"],
+    ["contact", key],
+    ["history", key],
+  ];
+  const { saved, changed } = await transact(keys, (r) => {
+    const index = r.read<string[]>("index", "contacts") ?? [];
+    let mine: Contact | null = null;
+    try {
+      mine = r.read<Contact>("contact", key);
+    } catch {
+      // damaged: replaced
+    }
+    const next = joined(mine, theirs);
+    r.write("index", "contacts", [...index.filter((k) => k !== key), key]);
+    r.write("contact", key, next);
+    if (messages.length > 0) {
+      let kept: HistoryEntry[] = [];
+      try {
+        kept = r.read<HistoryEntry[]>("history", key) ?? [];
+      } catch {
+        // damaged: replaced
+      }
+      r.write("history", key, mergeHistory(kept, messages));
+    }
+    const at = (c: Contact) => [c.secret, c.name, c.met ?? c.bundle].join();
+    return { saved: next, changed: !mine || !index.includes(key) || at(mine) !== at(next) };
+  });
+  showContact(v, key, saved);
+  if (changed) changes.value++;
 }
 
 export const isUnlocked = () => vaultState.value === "unlocked" && vault !== null;

@@ -1,8 +1,9 @@
 /** Create or unlock the vault before anything that needs to be kept. */
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
+import { erase, unlock } from "../../app/keep-switch";
 import { contactsManager } from "../../app/state";
-import { createVault, eraseVault, unlockVault, vaultState } from "../../app/store";
+import { createVault, vaultState } from "../../app/store";
 import { type Key, t } from "../i18n";
 import { Icon } from "./Icons";
 
@@ -14,6 +15,7 @@ const PROBLEMS: Record<string, Key> = {
   VaultExists: "vaultExists",
   version: "vaultVersion",
   damaged: "vaultDamaged",
+  "no vault": "vaultGone",
 };
 
 export function VaultGate(): JSX.Element {
@@ -32,7 +34,7 @@ export function VaultGate(): JSX.Element {
     // Argon2id (64 MiB) takes a second: let the button repaint first.
     setTimeout(async () => {
       try {
-        await (creating ? createVault(pass) : unlockVault(pass));
+        await (creating ? createVault(pass) : unlock(pass));
         contactsManager().watch();
       } catch (e) {
         setError(t(PROBLEMS[e instanceof Error ? e.message : ""] ?? "storageFull"));
@@ -94,7 +96,7 @@ export function VaultGate(): JSX.Element {
           onClick={() => {
             if (!window.confirm(t("vaultDeleteConfirm"))) return;
             setError(null);
-            eraseVault().catch(() => setError(t("vaultDeleteFailed")));
+            erase().catch(() => setError(t("vaultDeleteFailed")));
           }}
         >
           <Icon name="trash" size={16} />

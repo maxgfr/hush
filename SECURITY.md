@@ -37,6 +37,7 @@ What is **not** post-quantum, and not relied on: WebRTC's DTLS, TLS to relays an
    - **Every frame:** padded with Padmé (at least 256 bytes). Replays, reflections, cross-lane moves and forgeries are rejected without disturbing the state.
 5. **Transport.** WebRTC DTLS wraps the session frames as a second layer. hush does not rely on it: the same frames are relayed through Nostr when no direct path exists, and will travel over Bluetooth or Wi-Fi in the mobile apps.
 6. **At rest (opt-in).** Records in the vault are sealed with XChaCha20-Poly1305 under a key wrapped by Argon2id(passphrase), and their storage keys are HMACs so contact identifiers do not show. Backups use the same construction. Nothing is written to disk unless you create a vault.
+7. **Sync (web app, opt-in, off until you set it up).** One file on a storage of your own holds your identity seed and your contacts (identifier, name, contact secret, and the bundle each was saved with), never messages. [localkeep](https://github.com/maxgfr/localkeep) seals it with pqbox (XChaCha20-Poly1305) under a random key that only the setup code holds. The storage's address and token are sealed in this browser under a key kept in the vault. It only runs while the vault is unlocked, and erasing the vault erases them.
 
 ## Identity without sign-up
 
@@ -66,6 +67,7 @@ Everything stored is ciphertext: file names, types, sizes and hashes are inside 
 | STUN servers | IP address | Anything else |
 | TURN server (if you set one) | IP addresses, sizes and timing of encrypted traffic | Content |
 | The other person | Your IP address (unless you force TURN with "Always go through TURN"), your display name | Your vault, other conversations |
+| Your own storage, if you set up sync | IP address, your account there, that the file is hush's (its name, the message of its commits, the site that asks), each opening of your vault, the size of the file and so roughly how many contacts you have (about 9 KB each), and when you add or remove one, or create your identifier | Names, identifiers, keys, when or with whom you talk (talking changes nothing in the file, and coming back to an open vault asks nothing) |
 | Someone who obtains a link after it was used | A one-to-one link: nothing (it is consumed, and session keys never depended on the link alone). A group link: they can join until the room is locked or the link expires | Past messages |
 
 ## Verification
@@ -123,6 +125,14 @@ Saved contacts were verified when they were saved, and reconnect with a mutually
   - Contacts are saved only after both people compared the emojis. They reconnect with keys only they hold.
   - The first message of a reconnection carries no secret, but it has no forward secrecy: prekeys are derived from the identity seed.
   - People who connected by identifier are authenticated by that identifier, not by emojis.
+- **Who has the sync's setup code and can read the storage is you.** They get your identity seed and your contacts' secrets, and can pass for you. If they can write there too, they can put someone else's keys under a contact's name.
+  - Show the code only to your own devices. It cannot be taken back: a storage that keeps a history (a Git repository) keeps the earlier sealed files too. If it leaked, erase the vault, make a new identifier and meet your contacts again.
+  - Do not use the code in another app of the same storage: it would keep the token and the key outside hush's vault.
+  - Who can only write to the storage cannot read or forge the file, but can put an earlier one back. Your devices then find again the contacts you removed since, without being told, and announce themselves to them: remove them again. Contacts made since are not lost from a device that has them.
+  - One vault holds one identity: a storage that holds another one is refused, and nothing is written on either side.
+  - A contact removed on one device is removed on the others at their next sync, with the messages kept there. Whether a contact's messages are kept is each device's own choice. localkeep keeps a safety copy of what a sync replaced or removed (the contact, never its messages), sealed under a key held in the vault.
+  - For a folder of the device, its name and the browser's handle to it are stored outside the vault, in clear: only the browser can store them.
+  - Two devices are the same person to a contact, who talks to one of them at a time.
 - **Requests by identifier** carry no proof of who sent the envelope. Someone watching the relays who wins a race can make one request or lookup fail (never read or complete it), and a flood of lookups slows answers down.
 - **Memory on phones and in the CLI.** The Rust engine does not wipe every secret from memory after use (decrypted vault records, contact secrets, passphrases). Lock the vault and quit the app when that matters.
 - **The libraries.** pqbox and the crates it builds on (Cryspen's `libcrux-ml-kem`, whose portable code is formally verified; `ml-dsa`, `p384` and `argon2` from RustCrypto) have not all been independently audited, and pqbox's ML-KEM-1024 + P-384 combiner is its own, modeled on X-Wing but not standardized (see pqbox's threat model). Constant-time behavior is not guaranteed under a JavaScript engine's JIT or WebAssembly engine.
@@ -137,7 +147,7 @@ The Android and iOS apps run the same engine as the CLI, natively (no JavaScript
 
 ## Browser hardening
 
-- A strict Content-Security-Policy: no inline script, `connect-src 'self' wss:`.
+- A strict Content-Security-Policy: no inline script, `connect-src 'self' wss: https:`.
 - Trusted Types.
 - No third-party resource.
 - The app refuses to run inside a frame.

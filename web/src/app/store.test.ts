@@ -5,6 +5,7 @@ import { toB64u, toHex, utf8 } from "../lib/bytes";
 import {
   appendHistory,
   type Contact,
+  changePassphrase,
   contacts,
   createVault,
   ensureIdentity,
@@ -17,6 +18,7 @@ import {
   loadHistory,
   lockVault,
   removeContact,
+  renewContact,
   saveContact,
   setHistory,
   unlockVault,
@@ -238,6 +240,29 @@ describe("erasing the vault", () => {
     expect(vaultState.value).toBe("none");
   }, 30_000);
 
+  test("a vault that is gone already is erased; one that took its place is not", async () => {
+    await createVault(PASS);
+    await saveContact(person("Bob"));
+    stored().clear(); // with the site's data
+    await eraseVault();
+    expect([vaultState.value, contacts.value]).toEqual(["none", []]);
+
+    await createVault(PASS);
+    const old = new Map(stored());
+    lockVault();
+    await eraseVault();
+    await createVault(PASS);
+    const other = new Map(stored());
+    lockVault();
+    idb.databases.set("hush", old);
+    await initStore();
+    await unlockVault(PASS);
+    idb.databases.set("hush", new Map(other)); // another tab
+    expect(await failure(eraseVault())).toBe("no vault");
+    expect([vaultState.value, contacts.value]).toEqual(["locked", []]);
+    expect(stored()).toEqual(other);
+  }, 60_000);
+
   test("a tab still unlocked writes nothing back", async () => {
     await createVault(PASS);
     await saveContact(person("Bob"));
@@ -263,9 +288,73 @@ describe("erasing the vault", () => {
 
     // It could never be read again: better said than lost.
     expect(await failure(saveContact(person("Eve")))).toBe("no vault");
+    // Nor may it be erased from here, or locked with another passphrase.
+    expect(await failure(changePassphrase("a third passphrase"))).toBe("no vault");
     expect(contacts.value.map((c) => c.name)).toEqual(["Bob"]);
+    expect(await failure(eraseVault())).toBe("no vault");
+    expect([vaultState.value, contacts.value]).toEqual(["locked", []]); // the new one's
     expect(stored()).toEqual(next);
   }, 30_000);
+});
+
+describe("the vault goes away while something is under way", () => {
+  test("what ends after it was locked shows nothing", async () => {
+    await createVault(PASS);
+    const who = hush().Identity.generate();
+    const bob = contactOf(who, "Bob");
+    await saveContact(bob);
+    const file = new Uint8Array(await (await exportBackup("backup")).arrayBuffer());
+    const works = [
+      () => saveContact(person("Eve")),
+      () => renewContact(bob.key, toB64u(who.bundle("Bob", Date.now() + 1)), "Bob"),
+      () => importBackup(file, "backup"),
+      () => ensureIdentity("Ana"),
+    ];
+    for (const work of works)
+      for (const wait of [0, 2, 4, 6]) {
+        const working = failure(work());
+        await Bun.sleep(wait);
+        lockVault();
+        await working;
+        expect([contacts.value, identity.value]).toEqual([[], null]);
+        await unlockVault(PASS);
+      }
+  }, 120_000);
+
+  test("a contact whose saving ends after the lock is there at the next unlock", async () => {
+    await createVault(PASS);
+    const eve = person("Eve");
+    const { size } = stored();
+    const saving = saveContact(eve);
+    while (stored().size === size) await Bun.sleep(0);
+    lockVault();
+    await saving;
+    expect(contacts.value).toEqual([]);
+    await unlockVault(PASS);
+    expect(contacts.value).toEqual([eve]);
+  }, 30_000);
+
+  test("erased in another tab while it opens here, it does not open", async () => {
+    for (const wait of [0, 1, 2, 3, 5]) {
+      await createVault(PASS);
+      await saveContact(person("Bob"));
+      lockVault();
+      const opening = failure(unlockVault(PASS));
+      await Bun.sleep(wait);
+      const tab = idb.open("hush").result as { transaction: IDBDatabase["transaction"] };
+      const erasing = tab.transaction("kv", "readwrite");
+      erasing.objectStore("kv").clear();
+      await new Promise((done) => {
+        erasing.oncomplete = done;
+      });
+      const outcome = await opening;
+      if (wait === 0) expect(outcome).toBe("no vault");
+      // Opened just before that: the other tab says it, and this one locks (./keep-switch.ts).
+      if (outcome === "no error") lockVault();
+      else expect([vaultState.value, contacts.value]).toEqual(["none", []]);
+      await initStore();
+    }
+  }, 60_000);
 });
 
 describe("why a vault does not open", () => {

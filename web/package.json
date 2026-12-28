@@ -22,6 +22,7 @@
     "@preact/signals": "2.12.0",
     "jsqr": "1.4.0",
     "llm-connect": "3.0.9",
+    "localkeep": "1.3.0",
     "preact": "11.3.0",
     "uqr": "0.1.3"
   },
