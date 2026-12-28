@@ -189,7 +189,32 @@ export function takeFragment(): string | null {
   return hash;
 }
 
+/** What shows that someone is there. */
+const SIGNS = ["pointermove", "pointerdown", "keydown", "dragenter", "hashchange"] as const;
+
+/** Resolves at the first gesture, or once a screen other than home is asked for. */
+function someone(): Promise<void> {
+  if (view.value.name !== "home") return Promise.resolve();
+  return new Promise((resolve) => {
+    const heard = new AbortController();
+    const found = () => {
+      heard.abort();
+      resolve();
+    };
+    for (const sign of SIGNS)
+      window.addEventListener(sign, found, { signal: heard.signal, passive: true });
+    const unsubscribe = view.subscribe((v) => {
+      if (v.name !== "home") found();
+    });
+    heard.signal.addEventListener("abort", () => unsubscribe());
+  });
+}
+
 export async function boot(): Promise<void> {
+  const stored = initStore();
+  // The home screen needs no cryptography: the core waits for a link or a gesture. The page shows at
+  // once, also where WebAssembly does not run, such as the renderer of a search engine.
+  if (!location.hash) await someone();
   try {
     await loadCore();
   } catch (e) {
@@ -213,7 +238,7 @@ export async function boot(): Promise<void> {
     rdv?.reconfigure(config);
   });
   book = new Contacts(rdv, myName);
-  await Promise.all([initStore(), loadTurnCredential()]);
+  await Promise.all([stored, loadTurnCredential()]);
   ready.value = true;
   const saved = readRoute();
   if (saved) restoreConversation(saved);

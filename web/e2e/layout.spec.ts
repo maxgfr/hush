@@ -27,6 +27,32 @@ test("phones: no horizontal scroll on any screen, tap targets reachable", async 
   await expect(bob.page.getByTestId("composer")).toBeInViewport();
 });
 
+test("the home page shows before the core, which loads at the first gesture", async ({
+  browser,
+}) => {
+  const alice = await person(browser, "Alice");
+  const asked: string[] = [];
+  alice.page.on("request", (r) => {
+    if (r.url().endsWith(".wasm")) asked.push(r.url());
+  });
+  await open(alice);
+  await expect(alice.page.getByRole("button", { name: "New conversation" })).toBeVisible();
+  await alice.page.waitForLoadState("networkidle");
+  expect(asked).toEqual([]);
+  // The gesture that loads the core is not lost: the link is made.
+  expect(await createLink(alice)).toContain("#");
+  expect(asked).toHaveLength(1);
+  await close(alice);
+});
+
+test("the home page shows where WebAssembly does not run", async ({ browser }) => {
+  const alice = await person(browser, "Alice");
+  await alice.ctx.addInitScript(() => Reflect.deleteProperty(globalThis, "WebAssembly"));
+  await open(alice);
+  await expect(alice.page.getByText("Create a link, send it, talk.")).toBeVisible();
+  await close(alice);
+});
+
 test("the home page shows the released version", async ({ browser }) => {
   const { version } = JSON.parse(
     readFileSync(join(import.meta.dirname, "../package.json"), "utf8"),

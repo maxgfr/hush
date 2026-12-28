@@ -100,7 +100,8 @@ export function App(): JSX.Element {
       </main>
     );
   }
-  if (!ready.value) {
+  // Home shows before the core is loaded, unless the address holds something to open.
+  if (!ready.value && (view.value.name !== "home" || location.hash)) {
     return (
       <main class="page center" aria-busy="true">
         <Logo size={48} />
