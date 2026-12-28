@@ -1,7 +1,7 @@
 import type { JSX } from "preact";
 import { useRef, useState } from "preact/hooks";
+import { exportBackup, importBackup } from "../../app/backup";
 import { contactsManager } from "../../app/state";
-import { exportBackup, importBackup } from "../../app/store";
 import { type Key, t } from "../i18n";
 import { Icon } from "./Icons";
 

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { FakeIndexedDB } from "../../test/fake-idb";
 import { type BundleInfo, hush, type Identity, loadCore, parseStoredBundle } from "../core/wasm";
 import { toB64u, toHex, utf8 } from "../lib/bytes";
+import { exportBackup, importBackup } from "./backup";
 import {
   appendHistory,
   type Contact,
@@ -10,10 +11,8 @@ import {
   createVault,
   ensureIdentity,
   eraseVault,
-  exportBackup,
   type HistoryEntry,
   identity,
-  importBackup,
   initStore,
   loadHistory,
   lockVault,

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { FakeIndexedDB } from "../../test/fake-idb";
 import { hush, type Identity, loadCore, parseStoredBundle } from "../core/wasm";
 import { fromB64u, toB64u, toHex } from "../lib/bytes";
+import { exportBackup, importBackup } from "./backup";
 import { adapter, type KeptContact, latest, readContact, readIdentity } from "./keep";
 import {
   appendHistory,
@@ -10,9 +11,7 @@ import {
   contacts,
   createVault,
   ensureIdentity,
-  exportBackup,
   identity,
-  importBackup,
   initStore,
   loadAll,
   loadHistory,
