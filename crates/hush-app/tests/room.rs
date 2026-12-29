@@ -655,8 +655,9 @@ async fn a_refusal_holds_for_all_and_yields_to_an_approval() {
     stranger.knock(&both);
     knocked(&mut alice, "Both").await;
     knocked(&mut bob, "Both").await;
-    refuse(&alice, ca, &both.digest);
+    // The admission goes first: a member who hears of a refusal before deciding has nobody left to admit.
     admit(&bob, cb, &both.digest);
+    refuse(&alice, ca, &both.digest);
     settle().await;
     stranger.knock(&both);
     let answers = stranger.hear(2, kind::HS2, Some(both.tag)).await;
