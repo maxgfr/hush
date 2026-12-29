@@ -37,7 +37,10 @@ test("the home page shows before the core, which loads at the first gesture", as
   });
   await open(alice);
   await expect(alice.page.getByRole("button", { name: "New conversation" })).toBeVisible();
+  // The browser itself may send this one as the page opens: it is no gesture.
+  await alice.page.evaluate(() => window.dispatchEvent(new PointerEvent("pointermove")));
   await alice.page.waitForLoadState("networkidle");
+  await alice.page.waitForTimeout(300);
   expect(asked).toEqual([]);
   // The gesture that loads the core is not lost: the link is made.
   expect(await createLink(alice)).toContain("#");

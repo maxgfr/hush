@@ -201,8 +201,14 @@ function someone(): Promise<void> {
       heard.abort();
       resolve();
     };
-    for (const sign of SIGNS)
-      window.addEventListener(sign, found, { signal: heard.signal, passive: true });
+    const sign = (e: Event) => {
+      // Chromium sends one that goes nowhere when a page opens, with nobody at the mouse.
+      const move = e instanceof PointerEvent && e.type === "pointermove";
+      if (move && e.movementX === 0 && e.movementY === 0) return;
+      found();
+    };
+    for (const type of SIGNS)
+      window.addEventListener(type, sign, { signal: heard.signal, passive: true });
     const unsubscribe = view.subscribe((v) => {
       if (v.name !== "home") found();
     });
