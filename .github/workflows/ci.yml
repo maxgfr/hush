@@ -226,8 +226,9 @@ jobs:
           retention-days: 14
 
   ios:
+    # On Intel, as WebKit above: GitHub cancels the job after 15 minutes without an arm64 runner.
     name: iOS (build, HushKit tests, simulator)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
@@ -236,7 +237,7 @@ jobs:
         with:
           persist-credentials: false
       - run: xcodebuild -version && swift --version
-      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim && rustup default stable
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ios
