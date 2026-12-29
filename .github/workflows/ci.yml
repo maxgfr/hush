@@ -226,9 +226,16 @@ jobs:
           retention-days: 14
 
   ios:
-    # On Intel, as WebKit above: GitHub cancels the job after 15 minutes without an arm64 runner.
-    name: iOS (build, HushKit tests, simulator)
-    runs-on: macos-15-intel
+    # Tested on both kinds of Mac. GitHub cancels a job that got no runner within 15 minutes, which
+    # happens on arm64: retry.yml then asks again.
+    name: iOS (build, HushKit tests, simulator, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: macos-15 }
+          - { arch: x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
@@ -240,7 +247,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ios
+          key: ios-${{ matrix.arch }}
       - name: Rust engine (XCFramework) and Swift bindings
         run: mobile/scripts/build-ios.sh
       - name: HushKit tests (on this Mac)
@@ -258,6 +265,7 @@ jobs:
       # Builds anyone can try without an Apple account: the simulator app (Apple silicon Macs), and
       # the device app unsigned, for a sideloading tool to sign with the tester's own account.
       - name: Apps to download
+        if: matrix.arch == 'arm64'
         working-directory: mobile/ios
         run: |
           for sdk in iphonesimulator iphoneos; do
@@ -275,7 +283,8 @@ jobs:
             echo "- Simulator: unzip \`hush-ios-simulator.zip\` and drag \`Hush.app\` onto a booted simulator, or \`xcrun simctl install booted Hush.app\`."
             echo "- iPhone: \`hush-ios-unsigned.ipa\` has to be signed with your Apple account first (Sideloadly, AltStore, or Xcode)."
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: matrix.arch == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hush-ios
           path: |
@@ -286,6 +295,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-logs
+          name: ios-logs-${{ matrix.arch }}
           path: mobile/ios/build.log
           retention-days: 14
