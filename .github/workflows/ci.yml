@@ -127,8 +127,9 @@ jobs:
 
   e2e-webkit:
     # Playwright's Linux WebKit cannot open WebRTC connections: Safari's engine is tested on macOS.
+    # On Intel: GitHub cancelled this job three times for want of an arm64 runner.
     name: End-to-end (WebKit)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     defaults:
       run:
