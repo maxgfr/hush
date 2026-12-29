@@ -40,6 +40,7 @@ import { blossomServers } from "./settings";
 const ID = "max-team";
 const PASS = "correct horse battery";
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 
 // A proof of work takes a fraction of a second here, and several on a slow machine.
 setDefaultTimeout(60_000);
@@ -50,6 +51,11 @@ const realNow = Date.now;
 let connections = 0;
 /** Moves the clock, not the timers (the once-a-second sweep still runs). */
 let skipped = 0;
+/**
+ * Each test starts at noon UTC: a clock moved past midnight sends on the topic of the next day, which
+ * nobody listens to before a timer that did not move.
+ */
+let toNoon = 0;
 let bus: MemoryBus;
 let root: RoomRoot;
 const open: { close(): void }[] = [];
@@ -63,7 +69,8 @@ beforeEach(() => {
   bus = new MemoryBus();
   connections = 0;
   skipped = 0;
-  Date.now = () => realNow() + skipped;
+  toNoon = DAY / 2 - (realNow() % DAY);
+  Date.now = () => realNow() + toNoon + skipped;
   globalThis.RTCPeerConnection = class extends (FakePC as unknown as new (c?: object) => object) {
     constructor(c?: object) {
       super(c);
